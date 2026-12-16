@@ -5,9 +5,10 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from .. import tools_git
+from ..config import DEFAULT_SYSTEM_PROMPTS
 from ..models import CodeChange, Plan, ReviewVerdict, TestReport
 from ..observability import span
-from .base import AgentContext, try_llm
+from .base import AgentContext, resolve_model, resolve_prompt, try_llm
 
 
 class _ReviewLLM(BaseModel):
@@ -37,8 +38,9 @@ def review(
             "Approve only if the change is minimal and verified."
         )
         llm = try_llm(
-            _ReviewLLM, "You are a strict reviewer. Approve only verified, minimal changes.",
-            prompt, ctx.config.model,
+            _ReviewLLM,
+            resolve_prompt(ctx, DEFAULT_SYSTEM_PROMPTS["reviewer"]),
+            prompt, resolve_model(ctx),
         )
         if llm is not None:
             return ReviewVerdict(approved=llm.approved, comments=llm.comments)

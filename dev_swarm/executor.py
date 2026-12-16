@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .api import run_task
+from .config import PipelineConfig
 from .models import RunConfig
 from .observability import event
 from .orchestrator import Roles, WorkspaceBusyError
@@ -16,8 +17,9 @@ from .workspace import Workspace
 
 
 class Executor:
-    def __init__(self, store: RunStore, pool_size: int = 4):
+    def __init__(self, store: RunStore, pool_size: int = 4, pipeline: PipelineConfig | None = None):
         self.store = store
+        self.pipeline = pipeline
         self._pool = ThreadPoolExecutor(max_workers=pool_size, thread_name_prefix="swarm")
         self._active: dict[str, str] = {}  # resolved workspace root -> run_id
         self._futures: dict[str, Future] = {}
@@ -25,7 +27,7 @@ class Executor:
 
     def submit(
         self, task: str, workspace_dir: str, config: RunConfig | None = None,
-        roles: Roles | None = None,
+        roles: Roles | None = None, pipeline: PipelineConfig | None = None,
     ) -> str:
         ws = Workspace(workspace_dir)  # raises if missing
         if not ws.is_git_repo():
@@ -37,14 +39,16 @@ class Executor:
                 raise WorkspaceBusyError(f"workspace busy: {key}")
             self._active[key] = run_id
             self.store.create_run(run_id, task, key)
-            fut = self._pool.submit(self._run, run_id, task, key, config or RunConfig(), roles)
+            fut = self._pool.submit(self._run, run_id, task, key, config or RunConfig(), roles,
+                                        pipeline or self.pipeline)
             self._futures[run_id] = fut
         event(run_id, "submitted", workspace=key)
         return run_id
 
-    def _run(self, run_id: str, task: str, workspace_dir: str, config: RunConfig, roles: Roles | None) -> None:
+    def _run(self, run_id: str, task: str, workspace_dir: str, config: RunConfig,
+               roles: Roles | None, pipeline: PipelineConfig | None) -> None:
         try:
-            result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id)
+            result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id, pipeline=pipeline)
             self.store.save_result(result)
         except Exception as exc:  # never let the thread die silently
             self.store.append_event(run_id, "failed", {"error": str(exc)[:300]})

@@ -1,13 +1,14 @@
-"""Deterministic orchestrator: PLAN -> IMPLEMENT -> TEST -> REVIEW -> INTEGRATE."""
+"""Pipeline interpreter: executes configured steps instead of a hardcoded flow."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from . import tools_git
+from . import tools_cmd, tools_git
 from .agents import coder, integrator, planner, reviewer, tester
 from .agents.base import AgentContext
+from .config import REQUIRED_TOOLS, PipelineConfig, StepDef, load_pipeline
 from .models import (
     CodeChange,
     IntegrationResult,
@@ -20,6 +21,15 @@ from .models import (
 )
 from .observability import event, span
 from .workspace import Workspace
+
+ROLE_PHASE = {
+    "planner": "plan", "coder": "implement", "tester": "test",
+    "reviewer": "review", "integrator": "integrate",
+}
+FAIL_PREFIX = {
+    "planner": "planner failed", "coder": "implement failed", "tester": "verification failed",
+    "reviewer": "review rejected", "integrator": "integration failed",
+}
 
 
 class WorkspaceBusyError(RuntimeError):
@@ -41,41 +51,180 @@ class Roles:
     )
 
 
-def _lock_path(ws: Workspace) -> Path:
+@dataclass
+class StepOutcome:
+    ok: bool
+    feedback: str = ""
+    fail_prefix: str = "step failed"
+
+
+@dataclass
+class _RunContext:
+    plan: Plan | None = None
+    change: CodeChange | None = None
+    report: TestReport | None = None
+    verdict: ReviewVerdict | None = None
+    feedback: str = ""
+
+
+def _lock(ws: Workspace) -> None:
     import hashlib
     import tempfile
     from pathlib import Path as _P
 
     digest = hashlib.sha1(str(ws.root).encode()).hexdigest()[:16]
-    return _P(tempfile.gettempdir()) / f"dev_swarm_{digest}.lock"
-
-
-def _lock(ws: Workspace) -> None:
-    import os
-
+    path = _P(tempfile.gettempdir()) / f"dev_swarm_{digest}.lock"
     try:
-        fd = os.open(str(_lock_path(ws)), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        os.write(fd, str(os.getpid()).encode())
-        os.close(fd)
+        import os
+
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            os.write(fd, str(os.getpid()).encode())
+        finally:
+            os.close(fd)
     except FileExistsError:
         raise WorkspaceBusyError(f"workspace busy: {ws.root}")
 
 
 def _unlock(ws: Workspace) -> None:
+    import hashlib
+    import tempfile
+    from pathlib import Path as _P
+
+    digest = hashlib.sha1(str(ws.root).encode()).hexdigest()[:16]
     try:
-        _lock_path(ws).unlink(missing_ok=True)
+        (_P(tempfile.gettempdir()) / f"dev_swarm_{digest}.lock").unlink(missing_ok=True)
     except Exception:
         pass
 
 
-def run_orchestration(
-    task: str, workspace_dir: str, config: RunConfig, run_id: str | None = None,
-    roles: Roles | None = None,
+def _agent_ctx(base: AgentContext, pipeline: PipelineConfig, agent_name: str) -> AgentContext:
+    base.agent_def = pipeline.agent(agent_name)
+    return base
+
+
+def _check_tools(agent_name: str, role: str, pipeline: PipelineConfig) -> str | None:
+    """Return an error message if the agent lacks tools its role needs."""
+    have = set(pipeline.agent(agent_name).resolved_tools())
+    missing = [t for t in REQUIRED_TOOLS.get(role, ()) if t not in have]
+    if missing:
+        return f"agent {agent_name!r} lacks required tool(s) {missing} for role {role!r}"
+    return None
+
+
+def _run_agent_step(
+    role: str, agent_name: str, ctx: AgentContext, run_ctx: _RunContext,
+    result: RunResult, roles: Roles, pipeline: PipelineConfig,
+) -> StepOutcome:
+    prefix = FAIL_PREFIX[role]
+    if (err := _check_tools(agent_name, role, pipeline)) is not None:
+        return StepOutcome(ok=False, feedback=err, fail_prefix=prefix)
+    _agent_ctx(ctx, pipeline, agent_name)
+    if role == "planner":
+        try:
+            plan = roles.plan(ctx)
+        except Exception as exc:
+            return StepOutcome(ok=False, feedback=f"planner failed: {exc}", fail_prefix=prefix)
+        if plan is None:
+            return StepOutcome(ok=False, feedback="planner produced no plan", fail_prefix=prefix)
+        run_ctx.plan = plan
+        result.plan = plan
+        return StepOutcome(ok=True)
+    if role == "coder":
+        if run_ctx.plan is None:
+            return StepOutcome(ok=False, feedback="no plan available (run a planner step first)", fail_prefix=prefix)
+        try:
+            run_ctx.change = roles.code(ctx, run_ctx.plan, run_ctx.feedback)
+        except Exception as exc:
+            return StepOutcome(ok=False, feedback=f"coder failed: {exc}", fail_prefix=prefix)
+        return StepOutcome(ok=True)
+    if role == "tester":
+        try:
+            report = roles.test(ctx)
+        except Exception as exc:
+            report = TestReport(passed=False, error=f"tester crashed: {exc}")
+        run_ctx.report = report
+        result.test_report = report
+        if report.passed:
+            return StepOutcome(ok=True)
+        return StepOutcome(ok=False, feedback=report.error or report.output_tail[-500:] or "tests failed",
+                           fail_prefix=prefix)
+    if role == "reviewer":
+        if run_ctx.plan is None or run_ctx.change is None or run_ctx.report is None:
+            return StepOutcome(ok=False, feedback="nothing to review yet (need plan, change, and test report)",
+                               fail_prefix=prefix)
+        try:
+            verdict = roles.review(ctx, run_ctx.plan, run_ctx.change, run_ctx.report)
+        except Exception as exc:
+            return StepOutcome(ok=False, feedback=f"reviewer crashed: {exc}", fail_prefix=prefix)
+        run_ctx.verdict = verdict
+        result.review = verdict
+        if verdict.approved:
+            return StepOutcome(ok=True)
+        return StepOutcome(ok=False,
+                           feedback=verdict.comments or "; ".join(verdict.requested_changes) or "rejected",
+                           fail_prefix=prefix)
+    if role == "integrator":
+        try:
+            integration = roles.integrate(ctx)
+        except Exception as exc:
+            integration = IntegrationResult(error=str(exc))
+        result.integration = integration
+        if integration.committed:
+            return StepOutcome(ok=True)
+        return StepOutcome(ok=False, feedback=integration.error or "nothing committed", fail_prefix=prefix)
+    return StepOutcome(ok=False, feedback=f"unknown role {role!r}", fail_prefix=prefix)
+
+
+def _run_command_step(ctx: AgentContext, step: StepDef) -> StepOutcome:
+    res = tools_cmd.run_command(ctx.ws, step.argv, timeout=ctx.config.command_timeout)
+    if res.timed_out:
+        return StepOutcome(ok=False, feedback=f"command timed out: {' '.join(step.argv)}",
+                           fail_prefix=f"command step {step.name!r} failed")
+    if res.exit_code != 0:
+        tail = (res.stderr or res.stdout)[-1000:]
+        return StepOutcome(ok=False, feedback=f"exit {res.exit_code}: {tail}",
+                           fail_prefix=f"command step {step.name!r} failed")
+    return StepOutcome(ok=True)
+
+
+def _step_phase(step: StepDef, pipeline: PipelineConfig) -> str:
+    if step.phase:
+        return step.phase
+    agent = step.agent_name()
+    if agent:
+        return ROLE_PHASE.get(pipeline.agent(agent).role, "implement")
+    return "command" if step.uses == "command" else "failed"
+
+
+def _check_done(result: RunResult, pipeline: PipelineConfig) -> str | None:
+    """Return an unmet-criteria message, or None when the run may complete."""
+    dw = pipeline.done_when
+    unmet = []
+    if dw.plan and result.plan is None:
+        unmet.append("plan")
+    if dw.tests_passed and not (result.test_report and result.test_report.passed):
+        unmet.append("tests_passed")
+    if dw.approved and not (result.review and result.review.approved):
+        unmet.append("approved")
+    if dw.committed and not (result.integration and result.integration.committed):
+        unmet.append("committed")
+    if unmet:
+        return "definition of done not met: " + ", ".join(unmet)
+    return None
+
+
+def run_pipeline(
+    task: str, workspace_dir: str, config: RunConfig, pipeline: PipelineConfig,
+    run_id: str | None = None, roles: Roles | None = None,
 ) -> RunResult:
     roles = roles or Roles()
     result = RunResult(task=task, workspace_dir=str(workspace_dir))
     if run_id:
         result.run_id = run_id
+    result.warnings = list(pipeline.warnings)
+    if (waived := pipeline.done_when.waived()):
+        result.warnings.append(f"done_when waived: {', '.join(waived)}")
     ws = Workspace(workspace_dir)
     if not ws.is_git_repo():
         raise ValueError(f"not a git repository: {ws.root}")
@@ -86,80 +235,73 @@ def run_orchestration(
         result.error = str(exc)
         return result
 
-    ctx = AgentContext(ws=ws, config=config, run_id=result.run_id, task=task)
+    by_name = {s.name: i for i, s in enumerate(pipeline.steps)}
+    run_ctx = _RunContext()
     history: list[str] = []
 
-    def go(phase: Phase) -> None:
-        history.append(phase.value)
-        event(result.run_id, "phase", phase=phase.value, iteration=result.iterations)
+    def go(phase: str) -> None:
+        history.append(phase)
+        event(result.run_id, "phase", phase=phase, iteration=result.iterations)
 
     try:
         with span("run", run_id=result.run_id, task=task[:120]):
-            go(Phase.PLAN)
-            try:
-                result.plan = roles.plan(ctx)
-            except Exception as exc:
-                return _fail(result, history, f"planner failed: {exc}")
-            if not result.plan:
-                return _fail(result, history, "planner produced no plan")
-
-            feedback = ""
-            change: CodeChange | None = None
-            for attempt in range(config.max_iterations + 1):
-                result.iterations = attempt
-                go(Phase.IMPLEMENT)
-                try:
-                    change = roles.code(ctx, result.plan, feedback)
-                except Exception as exc:
-                    feedback = f"coder failed: {exc}"
+            idx = 0
+            jumps_total = 0
+            step_jumps: dict[str, int] = {}
+            while idx < len(pipeline.steps):
+                step = pipeline.steps[idx]
+                ctx = AgentContext(ws=ws, config=config, run_id=result.run_id, task=task)
+                go(_step_phase(step, pipeline))
+                if step.uses == "fail":
+                    outcome = StepOutcome(ok=False, feedback=step.message or "aborted by pipeline",
+                                          fail_prefix=f"step {step.name!r} failed")
+                elif step.uses == "command":
+                    outcome = _run_command_step(ctx, step)
+                else:
+                    agent_name = step.agent_name() or ""
+                    try:
+                        role = pipeline.agent(agent_name).role
+                    except KeyError:
+                        return _fail(result, history, f"step {step.name!r} uses unknown agent {agent_name!r}")
+                    outcome = _run_agent_step(role, agent_name, ctx, run_ctx, result, roles, pipeline)
+                if outcome.ok:
+                    run_ctx.feedback = ""
+                    idx += 1
                     continue
-                go(Phase.TEST)
-                try:
-                    result.test_report = roles.test(ctx)
-                except Exception as exc:
-                    result.test_report = TestReport(passed=False, error=f"tester crashed: {exc}")
-                if not result.test_report.passed:
-                    feedback = result.test_report.error or result.test_report.output_tail[-500:]
-                    if attempt >= config.max_iterations:
-                        return _fail(result, history, f"verification failed: {feedback[:300]}")
-                    continue
-                go(Phase.REVIEW)
-                try:
-                    result.review = roles.review(ctx, result.plan, change, result.test_report)
-                except Exception as exc:
-                    feedback = f"reviewer crashed: {exc}"
-                    if attempt >= config.max_iterations:
-                        return _fail(result, history, feedback)
-                    continue
-                if result.review.approved:
-                    break
-                feedback = result.review.comments or "; ".join(result.review.requested_changes)
-                if attempt >= config.max_iterations:
-                    return _fail(result, history, f"review rejected: {feedback[:300]}")
-            else:
-                return _fail(result, history, "retry budget exhausted")
-
-            go(Phase.INTEGRATE)
-            try:
-                result.integration = roles.integrate(ctx)
-            except Exception as exc:
-                result.integration = IntegrationResult(error=str(exc))
-            if not result.integration or not result.integration.committed:
-                err = (result.integration.error if result.integration else "no result")
-                return _fail(result, history, f"integration failed: {err[:300]}")
-
-            # Definition of done: plan + passed tests + approval + commit.
-            if not (result.plan and result.test_report and result.test_report.passed
-                    and result.review and result.review.approved
-                    and result.integration.committed):
-                return _fail(result, history, "definition of done not met")
+                # failure: route or abort
+                run_ctx.feedback = outcome.feedback
+                budget = step.retry if step.retry is not None else config.max_iterations
+                if (step.on_fail == "abort" or step_jumps.get(step.name, 0) >= budget
+                        or jumps_total >= config.max_iterations):
+                    return _fail(result, history, f"{outcome.fail_prefix}: {outcome.feedback}"[:500])
+                step_jumps[step.name] = step_jumps.get(step.name, 0) + 1
+                jumps_total += 1
+                result.iterations = jumps_total
+                target = step.retry_from or step.name
+                if target not in by_name:
+                    return _fail(result, history, f"step {step.name!r} retries from unknown step {target!r}")
+                event(result.run_id, "retry", step=step.name, target=target, feedback=outcome.feedback[:200])
+                idx = by_name[target]
+            if (unmet := _check_done(result, pipeline)) is not None:
+                return _fail(result, history, unmet)
             result.outcome = "DONE"
             result.phase = Phase.DONE
             result.phase_history = [*history, Phase.DONE.value]
-            event(result.run_id, "done", branch=result.integration.branch, commit=result.integration.commit)
+            event(result.run_id, "done",
+                  branch=result.integration.branch if result.integration else "",
+                  commit=result.integration.commit if result.integration else "")
             return result
     finally:
         _unlock(ws)
+
+
+def run_orchestration(
+    task: str, workspace_dir: str, config: RunConfig, run_id: str | None = None,
+    roles: Roles | None = None, pipeline: PipelineConfig | None = None,
+) -> RunResult:
+    if pipeline is None:
+        pipeline = load_pipeline(None)
+    return run_pipeline(task, workspace_dir, config, pipeline, run_id=run_id, roles=roles)
 
 
 def _fail(result: RunResult, history: list[str], error: str) -> RunResult:

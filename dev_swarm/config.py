@@ -1,0 +1,177 @@
+"""Declarative configuration: agent definitions + pipeline steps (TOML)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Literal
+
+if sys.version_info < (3, 11):
+    raise ImportError("dev_swarm config requires Python >= 3.11 (stdlib tomllib)")
+
+import tomllib
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+TOOL_VOCABULARY = ("read", "write", "command", "git_read", "git_write")
+ROLES = ("planner", "coder", "tester", "reviewer", "integrator")
+READ_ONLY_ROLES = ("reviewer",)
+MUTATION_TOOLS = ("write", "git_write")
+# Role -> tools the implementation needs to do its job.
+REQUIRED_TOOLS: dict[str, tuple[str, ...]] = {
+    "planner": (),
+    "coder": ("write",),
+    "tester": ("command",),
+    "reviewer": (),
+    "integrator": ("git_write",),
+}
+
+DEFAULT_SYSTEM_PROMPTS: dict[str, str] = {
+    "planner": "You are a senior planner. Respond with a concise engineering plan.",
+    "coder": "You are a senior engineer. Make the smallest complete code change.",
+    "tester": "You are a meticulous tester. Report command results exactly.",
+    "reviewer": "You are a strict reviewer. Approve only verified, minimal changes.",
+    "integrator": "You are a careful release engineer. Commit cleanly or fail loudly.",
+}
+
+DEFAULT_PURPOSES: dict[str, str] = {
+    "planner": "Turn the task into a small, concrete engineering plan.",
+    "coder": "Apply the smallest code change that implements the plan.",
+    "tester": "Run the configured verification commands and report results.",
+    "reviewer": "Judge whether the change is minimal, verified, and safe.",
+    "integrator": "Commit verified, approved changes on a task branch.",
+}
+
+DEFAULT_TOOLS: dict[str, list[str]] = {
+    "planner": ["read"],
+    "coder": ["read", "write"],
+    "tester": ["read", "command"],
+    "reviewer": ["read", "git_read"],
+    "integrator": ["read", "git_read", "git_write"],
+}
+
+
+class AgentDef(BaseModel):
+    name: str = Field(min_length=1)
+    role: str
+    purpose: str = ""
+    system_prompt: str = ""
+    model: str | None = None
+    tools: list[str] = Field(default_factory=list)
+
+    @field_validator("role")
+    @classmethod
+    def _known_role(cls, v: str) -> str:
+        if v not in ROLES:
+            raise ValueError(f"unknown role {v!r} (expected one of {', '.join(ROLES)})")
+        return v
+
+    @field_validator("tools")
+    @classmethod
+    def _known_tools(cls, v: list[str]) -> list[str]:
+        for t in v:
+            if t not in TOOL_VOCABULARY:
+                raise ValueError(f"unknown tool {t!r} (expected one of {', '.join(TOOL_VOCABULARY)})")
+        return v
+
+    def resolved_prompt(self) -> str:
+        return self.system_prompt or DEFAULT_SYSTEM_PROMPTS[self.role]
+
+    def resolved_tools(self) -> list[str]:
+        return list(self.tools) if self.tools else list(DEFAULT_TOOLS[self.role])
+
+
+class StepDef(BaseModel):
+    name: str = Field(min_length=1)
+    uses: str = Field(min_length=1)
+    phase: str = ""
+    argv: list[str] = Field(default_factory=list)
+    message: str = ""
+    retry: int | None = None
+    retry_from: str | None = None
+    on_fail: Literal["abort", "retry_step"] = "abort"
+
+    @field_validator("uses")
+    @classmethod
+    def _known_uses(cls, v: str) -> str:
+        if v in ("command", "fail") or v.startswith("agent."):
+            return v
+        raise ValueError(f"unknown step target {v!r} (expected 'agent.<name>', 'command' or 'fail')")
+
+    def agent_name(self) -> str | None:
+        return self.uses[len("agent."):] if self.uses.startswith("agent.") else None
+
+
+class DoneWhen(BaseModel):
+    plan: bool = True
+    tests_passed: bool = True
+    approved: bool = True
+    committed: bool = True
+
+    def waived(self) -> list[str]:
+        return [k for k, v in self.model_dump().items() if not v]
+
+
+class PipelineConfig(BaseModel):
+    agents: list[AgentDef] = Field(default_factory=list)
+    steps: list[StepDef] = Field(default_factory=list)
+    done_when: DoneWhen = Field(default_factory=DoneWhen)
+    warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_refs(self) -> PipelineConfig:
+        names = [a.name for a in self.agents]
+        dupes = {n for n in names if names.count(n) > 1}
+        if dupes:
+            raise ValueError(f"duplicate agent name(s): {', '.join(sorted(dupes))}")
+        for step in self.steps:
+            agent = step.agent_name()
+            if agent and agent not in names:
+                raise ValueError(f"step {step.name!r} uses unknown agent {agent!r}")
+            if step.retry_from and step.retry_from not in [s.name for s in self.steps]:
+                raise ValueError(f"step {step.name!r} retries from unknown step {step.retry_from!r}")
+            if step.uses == "command" and not step.argv:
+                raise ValueError(f"command step {step.name!r} needs 'argv'")
+        return self
+
+    def agent(self, name: str) -> AgentDef:
+        for a in self.agents:
+            if a.name == name:
+                return a
+        raise KeyError(name)
+
+
+def _default_warnings(agents: list[AgentDef]) -> list[str]:
+    out = []
+    for a in agents:
+        tools = a.resolved_tools()
+        if a.role in READ_ONLY_ROLES and any(t in tools for t in MUTATION_TOOLS):
+            out.append(f"agent {a.name!r} ({a.role}) granted mutation tools {tools}: implementation stays read-only")
+    return out
+
+
+def _default_text() -> str:
+    from importlib import resources
+
+    return (resources.files("dev_swarm") / "default_pipeline.toml").read_text()
+
+
+def load_pipeline(path: str | Path | None, source: str = "<config>") -> PipelineConfig:
+    """Parse + validate a TOML pipeline file. Raises ValueError with actionable errors."""
+    if path is None:
+        return _parse(_default_text(), "<default>")
+    text = Path(path).expanduser().read_text()
+    return _parse(text, source or str(path))
+
+
+def _parse(text: str, source: str) -> PipelineConfig:
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{source}: invalid TOML: {exc}") from exc
+    try:
+        cfg = PipelineConfig.model_validate(data)
+    except Exception as exc:
+        raise ValueError(f"{source}: invalid pipeline config: {exc}") from exc
+    cfg.warnings = [*_default_warnings(cfg.agents), *cfg.warnings]
+    return cfg

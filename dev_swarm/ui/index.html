@@ -53,6 +53,7 @@ async function show(runId, follow = true) {
     <p><b>review:</b> ${r.review ? (r.review.approved ? 'approved' : 'rejected') + ' — ' + esc((r.review.comments || '').slice(0,200)) : '—'}</p>
     <p><b>integration:</b> ${r.integration && r.integration.branch ? `<span class="mono">${esc(r.integration.branch)}</span> @ <span class="mono">${esc((r.integration.commit || '').slice(0,12))}</span> pushed=${r.integration.pushed}` : '—'}</p>
     ${r.error ? `<p><b>error:</b> ${esc(r.error.slice(0,300))}</p>` : ''}
+    ${r.warnings && r.warnings.length ? `<p><b>warnings:</b> ${r.warnings.map(esc).join('<br>')}</p>` : ''}
     <pre id="events"></pre>`;
   if (follow) followRun(runId);
 }

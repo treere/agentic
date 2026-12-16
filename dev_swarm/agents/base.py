@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from ..models import RunConfig
 from ..workspace import Workspace
+
+if TYPE_CHECKING:
+    from ..config import AgentDef
 
 T = TypeVar("T")
 
@@ -17,6 +20,22 @@ class AgentContext:
     config: RunConfig
     run_id: str
     task: str
+    agent_def: AgentDef | None = None
+
+
+def resolve_model(ctx: AgentContext) -> str | None:
+    """Agent-level model wins over the run-level one."""
+    agent_def = getattr(ctx, "agent_def", None)
+    if agent_def is not None and agent_def.model:
+        return agent_def.model
+    return ctx.config.model
+
+
+def resolve_prompt(ctx: AgentContext, default: str) -> str:
+    agent_def = getattr(ctx, "agent_def", None)
+    if agent_def is not None and agent_def.system_prompt:
+        return agent_def.system_prompt
+    return default
 
 
 def try_llm(output_type: type[T], system: str, prompt: str, model: str | None) -> T | None:

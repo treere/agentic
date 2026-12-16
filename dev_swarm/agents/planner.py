@@ -5,9 +5,10 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from .. import tools_fs
+from ..config import DEFAULT_SYSTEM_PROMPTS
 from ..models import Plan
 from ..observability import span
-from .base import AgentContext, try_llm
+from .base import AgentContext, resolve_model, resolve_prompt, try_llm
 
 
 class _PlanLLM(BaseModel):
@@ -30,9 +31,9 @@ def make_plan(ctx: AgentContext) -> Plan:
         )
         llm = try_llm(
             _PlanLLM,
-            "You are a senior planner. Respond with a concise engineering plan.",
+            resolve_prompt(ctx, DEFAULT_SYSTEM_PROMPTS["planner"]),
             prompt,
-            ctx.config.model,
+            resolve_model(ctx),
         )
         if llm is not None:
             return Plan(summary=llm.summary, steps=llm.steps, files_to_touch=llm.files_to_touch)

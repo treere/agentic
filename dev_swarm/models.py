@@ -84,6 +84,7 @@ class RunResult(BaseModel):
     review: ReviewVerdict | None = None
     integration: IntegrationResult | None = None
     error: str = ""
+    warnings: list[str] = Field(default_factory=list)
     finished_at: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )

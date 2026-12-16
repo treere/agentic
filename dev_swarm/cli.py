@@ -33,6 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--push", action="store_true", help="Allow push of the task branch (default: commit only).")
     r.add_argument("--model", default=None, help="pydantic-ai model string (unset = heuristic fallback).")
     r.add_argument("--store-dir", default=".dev_swarm_runs")
+    r.add_argument("--config", default=None, help="TOML pipeline config file (default: built-in flow).")
 
     s = sub.add_parser("status", help="Show a recorded run result.")
     s.add_argument("run_id")
@@ -43,6 +44,10 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--port", type=int, default=8765)
     v.add_argument("--db", default=".dev_swarm.db", help="SQLite store path.")
     v.add_argument("--workers", type=int, default=4)
+    v.add_argument("--config", default=None, help="TOML pipeline config file (default: built-in flow).")
+
+    g = sub.add_parser("validate-config", help="Check a TOML pipeline config file without running anything.")
+    g.add_argument("file")
 
     b = sub.add_parser("submit", help="Submit a task to a running service (returns immediately).")
     b.add_argument("--task", required=True)
@@ -67,7 +72,24 @@ def main(argv: list[str] | None = None) -> int:
         from .service import create_app
 
         print(f"serving dev-swarm on http://{args.host}:{args.port} (db={args.db})")
-        uvicorn.run(create_app(args.db), host=args.host, port=args.port, log_level="info")
+        try:
+            app = create_app(args.db, config_path=args.config)
+        except RuntimeError as exc:
+            print(f"invalid config: {exc}", file=sys.stderr)
+            return 2
+        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+        return 0
+    if args.cmd == "validate-config":
+        from .config import load_pipeline
+
+        try:
+            cfg = load_pipeline(args.file, source=args.file)
+        except (ValueError, OSError) as exc:
+            print(f"invalid: {exc}", file=sys.stderr)
+            return 1
+        print(f"valid: {len(cfg.agents)} agents, {len(cfg.steps)} steps, done_when={cfg.done_when.model_dump()}")
+        for w in cfg.warnings:
+            print(f"warning: {w}")
         return 0
     if args.cmd == "submit":
         if not Path(args.dir).expanduser().is_dir():
@@ -127,7 +149,14 @@ def main(argv: list[str] | None = None) -> int:
         model=args.model,
         store_dir=args.store_dir,
     )
-    res = run_task(args.task, str(ws), config)
+    try:
+        from .config import load_pipeline
+
+        pipeline = load_pipeline(args.config)
+    except (ValueError, OSError) as exc:
+        print(f"invalid config: {exc}", file=sys.stderr)
+        return 2
+    res = run_task(args.task, str(ws), config, pipeline=pipeline)
     print(f"run {res.run_id}: {res.outcome} (iterations={res.iterations})")
     print(f"phases: {' -> '.join(res.phase_history)}")
     if res.integration and res.integration.branch:

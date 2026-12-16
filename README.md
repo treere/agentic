@@ -69,6 +69,41 @@ Security notes: `serve` binds localhost by default and has **no auth** — expos
 `--host 0.0.0.0` is explicitly opt-in and insecure. Same agent safety as the CLI
 applies (workspace lock, task branches, no default-branch push).
 
+## Pipeline configuration
+
+`run` and `serve` accept `--config pipeline.toml` to reshape the team and the
+process without touching Python. Without it, the built-in flow runs unchanged.
+
+```toml
+[[agents]]
+name = "reviewer"
+role = "reviewer"
+purpose = "Block anything that is not minimal and verified."
+system_prompt = "You are a merciless reviewer. When in doubt, reject."
+tools = ["read", "git_read"]   # vocabulary: read, write, command, git_read, git_write
+
+[[steps]]
+name = "lint"
+uses = "command"               # or "agent.<name>" or "fail"
+argv = ["ruff", "check", "."]
+on_fail = "abort"              # or "retry_step" (+ retry_from = "<step>", retry = N)
+
+[done_when]                    # all true by default; waived criteria land in run warnings
+plan = true
+tests_passed = true
+approved = true
+committed = true
+```
+
+Check a file before using it (touches nothing):
+
+```bash
+dev-swarm validate-config pipeline.toml
+```
+
+The full default is in `dev_swarm/default_pipeline.toml`. Per-step `retry`
+omitted = bounded by `--max-iterations`; `requires-python >= 3.11` (stdlib `tomllib`).
+
 Programmatic use:
 
 ```python

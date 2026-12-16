@@ -2,7 +2,7 @@
 name = "dev-swarm"
 version = "0.1.0"
 description = "Observable pydantic-ai agent team that plans, codes, tests, reviews and integrates software tasks."
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
   "pydantic>=2.7",
   "pydantic-ai>=0.4",
@@ -26,7 +26,7 @@ where = ["."]
 include = ["dev_swarm*"]
 
 [tool.setuptools.package-data]
-dev_swarm = ["ui/*"]
+dev_swarm = ["ui/*", "*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

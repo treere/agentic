@@ -5,9 +5,10 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from .. import tools_fs
+from ..config import DEFAULT_SYSTEM_PROMPTS
 from ..models import CodeChange, Plan
 from ..observability import span
-from .base import AgentContext, try_llm
+from .base import AgentContext, resolve_model, resolve_prompt, try_llm
 
 
 class _CoderLLM(BaseModel):
@@ -24,9 +25,9 @@ def apply_changes(ctx: AgentContext, plan: Plan, feedback: str = "") -> CodeChan
         )
         llm = try_llm(
             _CoderLLM,
-            "You are a senior engineer. Make the smallest complete code change.",
+            resolve_prompt(ctx, DEFAULT_SYSTEM_PROMPTS["coder"]),
             prompt,
-            ctx.config.model,
+            resolve_model(ctx),
         )
         if llm is not None and llm.files:
             changed = [tools_fs.write_file(ctx.ws, p, c) for p, c in llm.files.items()]

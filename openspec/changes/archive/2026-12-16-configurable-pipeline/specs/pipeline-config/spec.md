@@ -1,0 +1,23 @@
+## ADDED Requirements
+
+### Requirement: Define pipelines as ordered steps
+The system SHALL load an ordered step list from the TOML config where each step is either an agent call (`uses = "agent.<name>"`) or a deterministic action (`uses = "command"` with `argv`, or `uses = "fail"` with `message`), with a per-step retry budget and an on-failure policy (`retry_step` or `abort`).
+
+#### Scenario: Default flow runs unchanged
+- **WHEN** no config file is provided
+- **THEN** the embedded default config reproduces the plan/implement/test/review/integrate flow with identical outcomes
+
+#### Scenario: Deterministic command step runs
+- **WHEN** a pipeline contains a command step (e.g. a formatter or linter)
+- **THEN** the orchestrator runs it in the workspace and treats nonzero exit or timeout as step failure per its on-failure policy
+
+#### Scenario: Step references an unknown agent
+- **WHEN** a step uses `agent.<name>` with no matching agent definition
+- **THEN** config loading fails with an error naming the step and the missing agent
+
+### Requirement: Enforce an explicit definition of done
+The system SHALL evaluate a `done_when` condition block (plan present, verification passed, approval recorded, commit created) at pipeline end, and SHALL mark the run DONE only when it holds.
+
+#### Scenario: Weakened done condition is explicit
+- **WHEN** a config declares a weaker `done_when` than the default
+- **THEN** the run record surfaces which done criteria were waived

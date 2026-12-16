@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import observability
+from .config import PipelineConfig, load_pipeline
 from .executor import Executor
 from .models import RunConfig
 from .orchestrator import WorkspaceBusyError
@@ -60,11 +61,16 @@ def _present_summary(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4) -> FastAPI:
+def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
+               config_path: str | None = None) -> FastAPI:
     global _current_store
     store = RunStore(store_path)
     _current_store = store
-    executor = Executor(store, pool_size=pool_size)
+    try:
+        pipeline = load_pipeline(config_path)
+    except ValueError as exc:
+        raise RuntimeError(f"invalid pipeline config: {exc}") from exc
+    executor = Executor(store, pool_size=pool_size, pipeline=pipeline)
     app = FastAPI(title="dev-swarm", version="0.1.0")
     app.state.executor = executor
     app.state.store = store
