@@ -1,4 +1,11 @@
-"""Coder: plan + feedback -> applies changes via workspace tools."""
+"""Coder: plan + feedback -> applies changes via workspace tools.
+
+Two output modes from the model:
+- `files`: full new/updated file contents (new files, small files).
+- `edits`: targeted find/replace patches on existing files. Preferred for
+  existing files: preserves untouched content byte-for-byte, so diffs stay
+  minimal even when the model would otherwise re-emit (and reformat) a file.
+"""
 
 from __future__ import annotations
 
@@ -11,9 +18,26 @@ from ..observability import span
 from .base import AgentContext, run_agent_llm
 
 
+class PatchEdit(BaseModel):
+    path: str
+    find: str = Field(min_length=1)
+    replace: str = ""
+
+
 class _CoderLLM(BaseModel):
     summary: str
     files: dict[str, str] = Field(default_factory=dict)
+    edits: list[PatchEdit] = Field(default_factory=list)
+
+
+def apply_patch(content: str, find: str, replace: str, path: str = "?") -> str:
+    """Replace the single occurrence of *find*; raise when missing or ambiguous."""
+    count = content.count(find)
+    if count == 0:
+        raise RuntimeError(f"patch target not found in {path}: {find[:80]!r}")
+    if count > 1:
+        raise RuntimeError(f"patch target is not unique in {path} ({count} matches): {find[:80]!r}")
+    return content.replace(find, replace, 1)
 
 
 def apply_changes(ctx: AgentContext, plan: Plan, feedback: str = "") -> CodeChange:
@@ -21,11 +45,22 @@ def apply_changes(ctx: AgentContext, plan: Plan, feedback: str = "") -> CodeChan
         prompt = (
             f"Task: {ctx.task}\nPlan: {plan.summary}\nSteps: {plan.steps}\n"
             f"Feedback from previous attempt: {feedback or 'none'}\n"
-            "Return new/updated file contents as a {relative_path: content} mapping."
+            "Return changes as JSON with: summary (string), files (mapping of NEW file "
+            "paths to full contents, only for new files), edits (list of {path, find, replace} "
+            "for EXISTING files: find must be an exact snippet copied verbatim from the "
+            "current file content and occurring exactly once; replace is its replacement). "
+            "Prefer edits for existing files so untouched content stays byte-identical; "
+            "use files only for brand-new files."
         )
         llm = run_agent_llm(ctx, _CoderLLM, prompt, DEFAULT_SYSTEM_PROMPTS["coder"])
-        if llm is not None and llm.files:
-            changed = [tools_fs.write_file(ctx.ws, p, c) for p, c in llm.files.items()]
+        if llm is not None and (llm.files or llm.edits):
+            changed: list[str] = []
+            for edit in llm.edits:
+                current = tools_fs.read_file(ctx.ws, edit.path)
+                patched = apply_patch(current, edit.find, edit.replace, edit.path)
+                changed.append(tools_fs.write_file(ctx.ws, edit.path, patched))
+            for path, content in llm.files.items():
+                changed.append(tools_fs.write_file(ctx.ws, path, content))
             return CodeChange(summary=llm.summary, changed_files=changed)
         # Fallback without a model: record the task trail so the run is observable.
         rel = "AGENT_RUN.md"

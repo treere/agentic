@@ -65,12 +65,16 @@ def span(span_name: str, **attrs: object) -> Iterator[None]:
     safe = {k: (redact(v) if isinstance(v, str) else v) for k, v in attrs.items()}
     lf = _logfire()
     if lf is not None:
+        entered = False
         try:
             with lf.span(span_name, **safe):
+                entered = True
                 yield
             return
         except Exception:
-            pass
+            if entered:
+                raise  # body exception: propagate untouched, never yield twice
+            pass  # setup failed before entering: fall through to logging span
     started = datetime.now(timezone.utc)
     log.info("span start: %s %s", span_name, safe)
     try:
