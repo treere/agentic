@@ -69,6 +69,24 @@ Security notes: `serve` binds localhost by default and has **no auth** — expos
 `--host 0.0.0.0` is explicitly opt-in and insecure. Same agent safety as the CLI
 applies (workspace lock, task branches, no default-branch push).
 
+For LAN use, restrict which directories the service may touch:
+
+```bash
+dev-swarm serve --host 0.0.0.0 --port 8765 \
+  --allowed-root /home/you/projects --allowed-root /tmp/demo
+```
+
+Submits outside the roots are rejected (`422`). Without `--allowed-root`
+everything is accepted as before (with a loud startup warning).
+
+## Driving runs from the dashboard
+
+Open the **New run** section at the top of the page: fill task, workspace,
+verify commands, model, iterations and push flag, then submit — the page jumps
+to the live run detail. Finished runs show **Retry with same parameters**
+(resubmits the exact stored request) and **Show diff** (branch diff vs base,
+truncated over ~100KB).
+
 ## Pipeline configuration
 
 `run` and `serve` accept `--config pipeline.toml` to reshape the team and the

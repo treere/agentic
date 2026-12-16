@@ -17,6 +17,18 @@
 </head>
 <body>
 <h1>dev-swarm</h1>
+<details id="submitBox">
+  <summary><b>New run</b></summary>
+  <form id="submitForm">
+    <p><input id="fTask" size="60" placeholder="Task description" required>
+    <input id="fDir" size="40" placeholder="/path/to/repo" required></p>
+    <p><textarea id="fVerify" rows="2" cols="60" placeholder="verify commands, one per line (e.g. pytest -q)"></textarea></p>
+    <p><input id="fModel" size="30" placeholder="model (optional)">
+    <input id="fIters" type="number" value="3" min="0" max="10" style="width:4em" title="max iterations">
+    <label><input id="fPush" type="checkbox"> push</label>
+    <button type="submit">Submit</button> <span id="submitErr" style="color:crimson"></span></p>
+  </form>
+</details>
 <table id="runs"><thead><tr><th>run</th><th>task</th><th>outcome</th><th>phase</th><th>iters</th></tr></thead>
 <tbody></tbody></table>
 <div id="detail"><em>Select a run to inspect it.</em></div>
@@ -54,7 +66,9 @@ async function show(runId, follow = true) {
     <p><b>integration:</b> ${r.integration && r.integration.branch ? `<span class="mono">${esc(r.integration.branch)}</span> @ <span class="mono">${esc((r.integration.commit || '').slice(0,12))}</span> pushed=${r.integration.pushed}` : '—'}</p>
     ${r.error ? `<p><b>error:</b> ${esc(r.error.slice(0,300))}</p>` : ''}
     ${r.warnings && r.warnings.length ? `<p><b>warnings:</b> ${r.warnings.map(esc).join('<br>')}</p>` : ''}
-    <pre id="events"></pre>`;
+    <pre id="events"></pre>
+    ${['DONE', 'FAILED', 'INTERRUPTED'].includes(r.outcome) ? `<p><button onclick="retry('${r.run_id}')">Retry with same parameters</button></p>` : ''}
+    ${r.integration && r.integration.branch ? `<p><button onclick="loadDiff('${r.run_id}')">Show diff</button></p><div id="diffBox"></div>` : ''}`;
   if (follow) followRun(runId);
 }
 
@@ -80,6 +94,40 @@ function stopFollow() {
 }
 
 function select(runId) { show(runId, true); }
+
+async function retry(runId) {
+  const res = await fetch(`/runs/${runId}/retry`, {method: 'POST'});
+  if (!res.ok) { alert('retry failed: ' + (await res.text()).slice(0, 200)); return; }
+  show((await res.json()).run_id, true);
+}
+
+async function loadDiff(runId) {
+  const box = document.getElementById('diffBox');
+  box.textContent = 'loading…';
+  const res = await fetch(`/runs/${runId}/diff`);
+  if (!res.ok) { box.textContent = 'diff unavailable: ' + (await res.text()).slice(0, 200); return; }
+  const d = await res.json();
+  const stat = d.files.map(f => `${f.path} +${f.additions}/-${f.deletions}`).join('\n');
+  box.innerHTML = `<p><b>${d.files.length} files</b> vs <span class="mono">${esc(d.base.slice(0, 12))}</span>${d.truncated ? ' <b>(truncated)</b>' : ''}</p><pre>${esc(stat)}</pre><pre>${esc(d.diff)}</pre>`;
+}
+
+document.getElementById('submitForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const err = document.getElementById('submitErr');
+  err.textContent = '';
+  const body = {
+    task: document.getElementById('fTask').value,
+    workspace_dir: document.getElementById('fDir').value,
+    verify_commands: document.getElementById('fVerify').value.split('\n').map(s => s.trim()).filter(Boolean),
+    model: document.getElementById('fModel').value || null,
+    max_iterations: parseInt(document.getElementById('fIters').value || '3', 10),
+    allow_push: document.getElementById('fPush').checked,
+  };
+  const res = await fetch('/runs', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if (!res.ok) { err.textContent = (await res.text()).slice(0, 200); return; }
+  document.getElementById('submitBox').open = false;
+  show((await res.json()).run_id, true);
+};
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
 refresh();

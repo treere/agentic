@@ -8,7 +8,9 @@ import subprocess
 from .observability import span
 from .workspace import Workspace
 
-DEFAULT_BRANCHES = {"main", "master"}
+DEFAULT_BRANCHES = ("main", "master")
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+DIFF_CAP = 100_000
 
 
 class GitPolicyError(ValueError):
@@ -75,3 +77,36 @@ def push(ws: Workspace, branch: str, *, allow_push: bool) -> None:
 def task_branch_name(run_id: str, task: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", task.lower()).strip("-")[:30] or "task"
     return f"agent/{run_id}-{slug}"
+
+
+def branch_diff(ws: Workspace, branch: str, cap: int = DIFF_CAP) -> dict:
+    """Unified diff of *branch* against its base. Read-only. Truncated over *cap* bytes."""
+    if _git(ws, "rev-parse", "--verify", branch).returncode != 0:
+        raise ValueError(f"unknown branch {branch!r}")
+    commit = _git(ws, "rev-parse", branch).stdout.strip()
+    base: str | None = None
+    for ref in DEFAULT_BRANCHES:
+        if _git(ws, "rev-parse", "--verify", ref).returncode == 0:
+            proc = _git(ws, "merge-base", ref, branch)
+            if proc.returncode == 0 and proc.stdout.strip():
+                base = proc.stdout.strip()
+                break
+    if base is None:
+        parent = _git(ws, "rev-parse", f"{commit}^")
+        base = parent.stdout.strip() if parent.returncode == 0 else EMPTY_TREE
+    files: list[dict] = []
+    stat = _git(ws, "diff", "--numstat", base, branch)
+    if stat.returncode == 0:
+        for line in stat.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3:
+                try:
+                    added = int(parts[0]) if parts[0] != "-" else 0
+                    deleted = int(parts[1]) if parts[1] != "-" else 0
+                except ValueError:
+                    added = deleted = 0
+                files.append({"path": parts[2], "additions": added, "deletions": deleted})
+    patch = _git(ws, "diff", base, branch).stdout or ""
+    truncated = len(patch) > cap
+    return {"base": base, "commit": commit, "branch": branch,
+            "files": files, "diff": patch[:cap], "truncated": truncated}

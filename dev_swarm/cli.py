@@ -45,6 +45,8 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--db", default=".dev_swarm.db", help="SQLite store path.")
     v.add_argument("--workers", type=int, default=4)
     v.add_argument("--config", default=None, help="TOML pipeline config file (default: built-in flow).")
+    v.add_argument("--allowed-root", action="append", default=[],
+                   help="Restrict POST /runs workspaces to this root. Repeatable.")
 
     g = sub.add_parser("validate-config", help="Check a TOML pipeline config file without running anything.")
     g.add_argument("file")
@@ -73,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"serving dev-swarm on http://{args.host}:{args.port} (db={args.db})")
         try:
-            app = create_app(args.db, config_path=args.config)
+            app = create_app(args.db, config_path=args.config, allowed_roots=args.allowed_root)
         except RuntimeError as exc:
             print(f"invalid config: {exc}", file=sys.stderr)
             return 2

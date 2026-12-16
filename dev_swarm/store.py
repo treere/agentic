@@ -39,6 +39,7 @@ class RunStore:
                     iterations INTEGER NOT NULL DEFAULT 0, phase_history TEXT NOT NULL DEFAULT '[]',
                     plan TEXT, test_report TEXT, review TEXT, integration TEXT,
                     error TEXT NOT NULL DEFAULT '', truncated INTEGER NOT NULL DEFAULT 0,
+                    request TEXT,
                     created_at TEXT NOT NULL, finished_at TEXT)"""
             )
             conn.execute(
@@ -47,6 +48,14 @@ class RunStore:
                     kind TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', ts TEXT NOT NULL)"""
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, id)")
+        self.migrate()
+
+    def migrate(self) -> None:
+        """Bring older databases up to the current schema (additive only)."""
+        with self._connect() as conn:
+            cols = [r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()]
+            if "request" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN request TEXT")
 
     # -- runs ------------------------------------------------------------
     def create_run(self, run_id: str, task: str, workspace_dir: str) -> None:
@@ -110,6 +119,21 @@ class RunStore:
                     (run_id, run_id, self.max_events),
                 )
                 conn.execute("UPDATE runs SET truncated = 1 WHERE run_id = ?", (run_id,))
+
+    def save_request(self, run_id: str, request: dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE runs SET request = ? WHERE run_id = ?",
+                         (json.dumps(request), run_id))
+
+    def get_request(self, run_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT request FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if row is None or not row["request"]:
+                return None
+            try:
+                return json.loads(row["request"])
+            except Exception:
+                return None
 
     def get_events(self, run_id: str, after_id: int = 0, limit: int = 500) -> list[dict[str, Any]]:
         with self._connect() as conn:

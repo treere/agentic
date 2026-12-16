@@ -28,6 +28,7 @@ class Executor:
     def submit(
         self, task: str, workspace_dir: str, config: RunConfig | None = None,
         roles: Roles | None = None, pipeline: PipelineConfig | None = None,
+        request: dict | None = None,
     ) -> str:
         ws = Workspace(workspace_dir)  # raises if missing
         if not ws.is_git_repo():
@@ -39,11 +40,28 @@ class Executor:
                 raise WorkspaceBusyError(f"workspace busy: {key}")
             self._active[key] = run_id
             self.store.create_run(run_id, task, key)
+            if request is not None:
+                self.store.save_request(run_id, request)
             fut = self._pool.submit(self._run, run_id, task, key, config or RunConfig(), roles,
                                         pipeline or self.pipeline)
             self._futures[run_id] = fut
         event(run_id, "submitted", workspace=key)
         return run_id
+
+    def resubmit(self, run_id: str) -> str:
+        """Start a new run with the exact parameters stored for *run_id*."""
+        stored = self.store.get_request(run_id)
+        if stored is None:
+            raise ValueError(f"no stored submit parameters for run {run_id}")
+        config = RunConfig(
+            verify_commands=[c.split() if isinstance(c, str) else c
+                             for c in stored.get("verify_commands", [])],
+            max_iterations=stored.get("max_iterations", 3),
+            command_timeout=stored.get("command_timeout", 120.0),
+            allow_push=stored.get("allow_push", False),
+            model=stored.get("model"),
+        )
+        return self.submit(stored["task"], stored["workspace_dir"], config, request=stored)
 
     def _run(self, run_id: str, task: str, workspace_dir: str, config: RunConfig,
                roles: Roles | None, pipeline: PipelineConfig | None) -> None:
