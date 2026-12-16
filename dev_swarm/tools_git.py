@@ -79,6 +79,21 @@ def task_branch_name(run_id: str, task: str) -> str:
     return f"agent/{run_id}-{slug}"
 
 
+def diff_has_deletions(ws: Workspace, paths: list[str]) -> bool:
+    """True when the working-tree diff touches *paths* with removed lines.
+
+    Used to enforce the tests-are-append-only rule: new tests may be added,
+    but existing test lines must not be modified or deleted.
+    """
+    if not paths:
+        return False
+    with span("tool.git_diff_check"):
+        proc = _git(ws, "diff", "-U0", "--", *paths)
+    if proc.returncode != 0:
+        return False
+    return any(line.startswith("-") and not line.startswith("---") for line in proc.stdout.splitlines())
+
+
 def branch_diff(ws: Workspace, branch: str, cap: int = DIFF_CAP) -> dict:
     """Unified diff of *branch* against its base. Read-only. Truncated over *cap* bytes."""
     if _git(ws, "rev-parse", "--verify", branch).returncode != 0:

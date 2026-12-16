@@ -117,3 +117,53 @@ def test_reviewer_is_read_only(git_repo: Path):
 def test_redaction():
     assert "sk-abc" not in redact("api_key = sk-abcdef123456")
     assert redact("nothing secret here") == "nothing secret here"
+
+
+def test_diff_has_deletions_detects_test_rewrites(tmp_path):
+    import subprocess
+    from dev_swarm import tools_git
+    from dev_swarm.workspace import Workspace
+
+    d = tmp_path / "r"
+    d.mkdir()
+    subprocess.run(["git", "init", "-qb", "main"], cwd=d, check=True, capture_output=True)
+    (d / "test_x.py").write_text("def test_a():\n    assert 1 == 1\n")
+    subprocess.run(["git", "add", "-A"], cwd=d, check=True)
+    ws = Workspace(d)
+    assert tools_git.diff_has_deletions(ws, ["test_x.py"]) is False
+    # pure addition: new assertions appended
+    (d / "test_x.py").write_text("def test_a():\n    assert 1 == 1\n\n\ndef test_b():\n    assert 2 == 2\n")
+    assert tools_git.diff_has_deletions(ws, ["test_x.py"]) is False
+    # modification of an existing line -> deletions present
+    (d / "test_x.py").write_text("def test_a():\n    assert 1 == 2\n")
+    assert tools_git.diff_has_deletions(ws, ["test_x.py"]) is True
+    # empty path list is safe
+    assert tools_git.diff_has_deletions(ws, []) is False
+
+
+def test_reviewer_allows_additive_tests_but_rejects_rewrites(tmp_path):
+    import subprocess
+    from dev_swarm.agents import reviewer as rev
+    from dev_swarm.models import CodeChange, Plan, ReviewVerdict, RunConfig, TestReport
+    from dev_swarm.workspace import Workspace
+
+    d = tmp_path / "r2"
+    d.mkdir()
+    subprocess.run(["git", "init", "-qb", "main"], cwd=d, check=True, capture_output=True)
+    (d / "test_y.py").write_text("def test_a():\n    assert 1 == 1\n")
+    subprocess.run(["git", "add", "-A"], cwd=d, check=True)
+    ws = Workspace(d)
+    rep = TestReport(passed=True, command="pytest", exit_code=0)
+
+    def fake_ctx():
+        return type("C", (), {"ws": ws, "config": RunConfig(), "run_id": "r", "task": "add tests"})()
+
+    # additive change -> approved
+    (d / "test_y.py").write_text("def test_a():\n    assert 1 == 1\n\n\ndef test_b():\n    assert 2 == 2\n")
+    v = rev.review(fake_ctx(), Plan(summary="s"), CodeChange(summary="c", changed_files=["test_y.py"]), rep)
+    assert isinstance(v, ReviewVerdict) and v.approved, v.comments
+
+    # rewriting an existing test -> rejected with append-only message
+    (d / "test_y.py").write_text("def test_a():\n    assert 1 == 2\n")
+    v = rev.review(fake_ctx(), Plan(summary="s"), CodeChange(summary="c", changed_files=["test_y.py"]), rep)
+    assert not v.approved and "append-only" in v.comments
