@@ -45,63 +45,13 @@ class SubmitRequest(BaseModel):
     model: str | None = None
 
 
-def _present_run(row: dict[str, Any]) -> dict[str, Any]:
-    out = dict(row)
-    for key in ("phase_history", "plan", "test_report", "review", "integration"):
-        try:
-            out[key] = json.loads(out[key]) if out.get(key) else ([] if key == "phase_history" else None)
-        except Exception:
-            pass
-    out["truncated"] = bool(out.get("truncated"))
-    return out
-
-
-def _present_summary(row: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "run_id": row["run_id"], "task": row["task"], "workspace_dir": row["workspace_dir"],
-        "project_id": _project_id(row["workspace_dir"]) if row.get("workspace_dir") else None,
-        "outcome": row["outcome"], "phase": row["phase"], "iterations": row["iterations"],
-        "error": row["error"], "created_at": row["created_at"], "finished_at": row["finished_at"],
-    }
-
-
-def _project_id(path: str) -> str:
-    """Stable id for a project: first 12 hex of sha1 of its resolved absolute path."""
-    import hashlib
-
-    resolved = str(Path(path).expanduser().resolve())
-    return hashlib.sha1(resolved.encode()).hexdigest()[:12]
-
-
-def _resolved(path: str) -> str:
-    return str(Path(path).expanduser().resolve())
-
-
-def _scan_project_paths(roots: list[str], max_results: int = 200) -> set[str]:
-    """Git repos found under *roots* up to depth 2 (root, children, grandchildren)."""
-    found: set[str] = set()
-    for raw in roots:
-        root = Path(raw).expanduser().resolve()
-        if not root.is_dir():
-            continue
-        candidates = [root]
-        try:
-            children = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith("."))
-        except OSError:
-            continue
-        candidates += children
-        for child in children:
-            try:
-                candidates += sorted(p for p in child.iterdir()
-                                     if p.is_dir() and not p.name.startswith("."))
-            except OSError:
-                continue
-        for cand in candidates:
-            if len(found) >= max_results:
-                return found
-            if (cand / ".git").exists():
-                found.add(str(cand.resolve()))
-    return found
+from .projects import present_run as _present_run
+from .projects import present_summary as _present_summary
+from .projects import project_id as _project_id
+from .projects import resolved as _resolved
+from .projects import scan_project_paths as _scan_project_paths
+from .projects import summarize_projects as _summarize_projects
+from .projects import validate_workspace as _validate_workspace
 
 
 def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
@@ -136,14 +86,9 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
 
     def _check_workspace(raw: str) -> Workspace:
         try:
-            ws = Workspace(raw)
-        except ValueError:
-            raise HTTPException(422, f"invalid workspace: {raw} (does not exist)")
-        if not ws.is_git_repo():
-            raise HTTPException(422, f"invalid workspace: {raw} (not a git repository)")
-        if roots and not any(str(ws.root) == r or str(ws.root).startswith(r + "/") for r in roots):
-            raise HTTPException(422, f"workspace outside allowed roots: {ws.root}")
-        return ws
+            return _validate_workspace(raw, roots)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
 
     @app.post("/runs", status_code=202)
     def submit_run(req: SubmitRequest) -> dict[str, str]:
@@ -276,19 +221,10 @@ def _runs_snapshot(store: RunStore, workspace: str | None = None) -> list[dict[s
     return [_present_summary(r) for r in rows]
 
 
-def _worktree_flags(p: Path) -> tuple[bool, bool, str]:
-    """(supported, default) from the project's pipeline [project] section; defaults on errors."""
-    dir_cfg = p / ".devswarm" / "pipeline.toml"
-    file_cfg = p / "devswarm.toml"
-    candidate = (p / ".devswarm") if dir_cfg.is_file() else (file_cfg if file_cfg.is_file() else None)
-    if candidate is None:
-        return True, False, ""
-    try:
-        cfg = load_pipeline(candidate)
-        return (bool(cfg.project.worktree_supported), bool(cfg.project.worktree_default),
-                cfg.project.base_branch or "")
-    except Exception:
-        return True, False, ""
+def _snapshot_hash(rows: list[dict[str, Any]]) -> str:
+    import hashlib
+
+    return hashlib.sha1(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def _projects_summary(app: FastAPI, store: RunStore, roots: list[str]) -> list[dict[str, Any]]:
@@ -300,57 +236,8 @@ def _projects_summary(app: FastAPI, store: RunStore, roots: list[str]) -> list[d
     if roots and now - cache["at"] > 30:
         cache["paths"] = _scan_project_paths(roots)
         cache["at"] = now
-    paths: set[str] = set(cache["paths"]) if roots else set()
-    for wd in store.distinct_workspaces():
-        if wd:
-            paths.add(_resolved(wd))
-    # run stats per workspace (newest first from list_runs ordering)
-    by_ws: dict[str, list[dict[str, Any]]] = {}
-    for r in store.list_runs(limit=100000):
-        by_ws.setdefault(_resolved(r["workspace_dir"]), []).append(r)
-    out: list[dict[str, Any]] = []
-    for path in sorted(paths):
-        p = Path(path)
-        exists = p.is_dir()
-        dir_cfg = p / ".devswarm" / "pipeline.toml"
-        file_cfg = p / "devswarm.toml"
-        if exists and dir_cfg.is_file():
-            config_source = f"project:{dir_cfg}"
-            has_config = True
-        elif exists and file_cfg.is_file():
-            config_source = f"project:{file_cfg}"
-            has_config = True
-        else:
-            config_source = "default"
-            has_config = False
-        runs = by_ws.get(path, [])
-        last = runs[0] if runs else None
-        wt_supported, wt_default, wt_base = _worktree_flags(p)
-        out.append({
-            "id": _project_id(path),
-            "name": p.name or path,
-            "path": path,
-            "in_allowlist": bool(roots) and any(path == r or path.startswith(r + "/") for r in roots),
-            "missing": not exists,
-            "has_config": has_config,
-            "config_source": config_source,
-            "runs": len(runs),
-            "active": any(r["outcome"] == "RUNNING" for r in runs),
-            "worktree_supported": wt_supported,
-            "worktree_default": wt_default,
-            "base_branch": wt_base,
-            "last_outcome": last["outcome"] if last else None,
-            "last_at": last["created_at"] if last else None,
-        })
-    with_runs = sorted([p for p in out if p["runs"]], key=lambda p: p["last_at"] or "", reverse=True)
-    zero = sorted([p for p in out if not p["runs"]], key=lambda p: (p["name"], p["path"]))
-    return with_runs + zero
-
-
-def _snapshot_hash(rows: list[dict[str, Any]]) -> str:
-    import hashlib
-
-    return hashlib.sha1(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
+    scan_paths = set(cache["paths"]) if roots else set()
+    return _summarize_projects(store, roots, scan_paths=scan_paths)
 
 
 async def _runs_feed(store: RunStore, poll_interval: float = 1.0, heartbeat_every: int = 15,

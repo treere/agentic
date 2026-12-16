@@ -9,6 +9,7 @@ dependencies = [
   "logfire>=3.0",
   "fastapi>=0.110",
   "uvicorn>=0.29",
+  "mcp>=1.2",
 ]
 
 [project.optional-dependencies]
@@ -16,6 +17,7 @@ dev = ["pytest>=8"]
 
 [project.scripts]
 dev-swarm = "dev_swarm.cli:main"
+dev-swarm-mcp = "dev_swarm.mcp_server:main"
 
 [build-system]
 requires = ["setuptools>=61"]

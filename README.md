@@ -389,6 +389,50 @@ result = run_task("Fix the typo", "/path/to/repo", RunConfig(),
 print(result.outcome, result.integration.branch)
 ```
 
+## MCP control server (drive dev-swarm from an agent)
+
+dev-swarm can expose itself as an MCP server so Claude Code, Codex, VS Code,
+Emacs and other MCP clients can list projects, submit tasks, follow runs,
+retry/cancel, read diffs, and see stats — with the same guardrails as the
+HTTP service (workspace allowlist, busy lock, push/PR/worktree off unless
+requested):
+
+```bash
+dev-swarm-mcp --db /tmp/swarm.db --allowed-root /home/you/projects
+# equivalently: dev-swarm mcp --db /tmp/swarm.db --allowed-root /home/you/projects
+# optional HTTP transport instead of stdio: add --transport http --host 127.0.0.1 --port 8766
+```
+
+Tools: `projects_list`, `project_runs`, `run_submit`, `run_status`,
+`run_events`, `run_retry`, `run_cancel`, `run_diff`, `stats_summary`.
+Resources: `devswarm://projects`, `devswarm://projects/{id}/runs`,
+`devswarm://runs/{id}`, `devswarm://runs/{id}/events`.
+
+Client snippets:
+
+```bash
+# Claude Code
+claude mcp add dev-swarm -- dev-swarm-mcp --allowed-root /home/you/projects
+```
+
+```toml
+# Codex (~/.codex/config.toml)
+[mcp_servers.dev-swarm]
+command = "dev-swarm-mcp"
+args = ["--allowed-root", "/home/you/projects"]
+```
+
+```elisp
+;; Emacs (mcp-hub): add to mcp-hub-servers
+("dev-swarm" . (:command "dev-swarm-mcp"
+                :args ("--allowed-root" "/home/you/projects")))
+```
+
+Trust model: over stdio the server is a local subprocess your client launches,
+so it is exactly as trusted as the client. The optional HTTP transport is a
+privileged control plane — keep it on localhost unless you understand the
+exposure (same caution as `dev-swarm serve` on a LAN).
+
 ## Safety
 
 - All file/shell/git operations are bound to `--dir`; path escapes are rejected.

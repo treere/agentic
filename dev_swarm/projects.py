@@ -1,0 +1,148 @@
+"""Shared project/run presentation, discovery, and workspace validation.
+
+Used identically by the HTTP service and the MCP control server so both
+transports enforce the same semantics from one implementation.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from .config import load_pipeline
+from .store import RunStore
+from .workspace import Workspace
+
+
+def resolved(path: str) -> str:
+    return str(Path(path).expanduser().resolve())
+
+
+def project_id(path: str) -> str:
+    """Stable id for a project: first 12 hex of sha1 of its resolved absolute path."""
+    return hashlib.sha1(resolved(path).encode()).hexdigest()[:12]
+
+
+def present_run(row: dict[str, Any]) -> dict[str, Any]:
+    out = dict(row)
+    for key in ("phase_history", "plan", "test_report", "review", "integration"):
+        try:
+            out[key] = json.loads(out[key]) if out.get(key) else ([] if key == "phase_history" else None)
+        except Exception:
+            pass
+    out["truncated"] = bool(out.get("truncated"))
+    if out.get("workspace_dir"):
+        out["project_id"] = project_id(out["workspace_dir"])
+    return out
+
+
+def present_summary(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "run_id": row["run_id"], "task": row["task"], "workspace_dir": row["workspace_dir"],
+        "project_id": project_id(row["workspace_dir"]) if row.get("workspace_dir") else None,
+        "outcome": row["outcome"], "phase": row["phase"], "iterations": row["iterations"],
+        "error": row["error"], "created_at": row["created_at"], "finished_at": row["finished_at"],
+    }
+
+
+def validate_workspace(raw: str, roots: list[str]) -> Workspace:
+    """Exists + git repo + (when configured) inside an allowed root. Raises ValueError."""
+    try:
+        ws = Workspace(raw)
+    except ValueError:
+        raise ValueError(f"invalid workspace: {raw} (does not exist)")
+    if not ws.is_git_repo():
+        raise ValueError(f"invalid workspace: {raw} (not a git repository)")
+    if roots and not any(str(ws.root) == r or str(ws.root).startswith(r + "/") for r in roots):
+        raise ValueError(f"workspace outside allowed roots: {ws.root}")
+    return ws
+
+
+def scan_project_paths(roots: list[str], max_results: int = 200) -> set[str]:
+    """Git repos found under *roots* up to depth 2 (root, children, grandchildren)."""
+    found: set[str] = set()
+    for raw in roots:
+        root = Path(raw).expanduser().resolve()
+        if not root.is_dir():
+            continue
+        candidates = [root]
+        try:
+            children = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith("."))
+        except OSError:
+            continue
+        candidates += children
+        for child in children:
+            try:
+                candidates += sorted(p for p in child.iterdir()
+                                     if p.is_dir() and not p.name.startswith("."))
+            except OSError:
+                continue
+        for cand in candidates:
+            if len(found) >= max_results:
+                return found
+            if (cand / ".git").exists():
+                found.add(str(cand.resolve()))
+    return found
+
+
+def worktree_flags(p: Path) -> tuple[bool, bool, str]:
+    """(supported, default, base_branch) from the project's pipeline [project] section."""
+    dir_cfg = p / ".devswarm" / "pipeline.toml"
+    file_cfg = p / "devswarm.toml"
+    candidate = (p / ".devswarm") if dir_cfg.is_file() else (file_cfg if file_cfg.is_file() else None)
+    if candidate is None:
+        return True, False, ""
+    try:
+        cfg = load_pipeline(candidate)
+        return (bool(cfg.project.worktree_supported), bool(cfg.project.worktree_default),
+                cfg.project.base_branch or "")
+    except Exception:
+        return True, False, ""
+
+
+def summarize_projects(store: RunStore, roots: list[str],
+                       scan_paths: set[str] | None = None) -> list[dict[str, Any]]:
+    """Merge scan discoveries with fresh history-derived projects, sorted by last activity."""
+    paths: set[str] = set(scan_project_paths(roots) if scan_paths is None else scan_paths) if roots else set()
+    for wd in store.distinct_workspaces():
+        if wd:
+            paths.add(resolved(wd))
+    by_ws: dict[str, list[dict[str, Any]]] = {}
+    for r in store.list_runs(limit=100000):
+        by_ws.setdefault(resolved(r["workspace_dir"]), []).append(r)
+    out: list[dict[str, Any]] = []
+    for path in sorted(paths):
+        p = Path(path)
+        exists = p.is_dir()
+        dir_cfg = p / ".devswarm" / "pipeline.toml"
+        file_cfg = p / "devswarm.toml"
+        if exists and dir_cfg.is_file():
+            config_source, has_config = f"project:{dir_cfg}", True
+        elif exists and file_cfg.is_file():
+            config_source, has_config = f"project:{file_cfg}", True
+        else:
+            config_source, has_config = "default", False
+        runs = by_ws.get(path, [])
+        last = runs[0] if runs else None
+        wt_supported, wt_default, wt_base = worktree_flags(p)
+        out.append({
+            "id": project_id(path),
+            "name": p.name or path,
+            "path": path,
+            "in_allowlist": bool(roots) and any(path == r or path.startswith(r + "/") for r in roots),
+            "missing": not exists,
+            "has_config": has_config,
+            "config_source": config_source,
+            "runs": len(runs),
+            "active": any(r["outcome"] == "RUNNING" for r in runs),
+            "worktree_supported": wt_supported,
+            "worktree_default": wt_default,
+            "base_branch": wt_base,
+            "last_outcome": last["outcome"] if last else None,
+            "last_at": last["created_at"] if last else None,
+        })
+    with_runs = sorted([x for x in out if x["runs"]], key=lambda x: x["last_at"] or "", reverse=True)
+    zero = sorted([x for x in out if not x["runs"]], key=lambda x: (x["name"], x["path"]))
+    return with_runs + zero

@@ -98,6 +98,14 @@ def build_parser() -> argparse.ArgumentParser:
     cb.add_argument("--dir", required=True, help="Target git repository directory.")
     cb.add_argument("--all-agent", action="store_true", help="Include unmerged agent/* branches too.")
     cb.add_argument("--yes", action="store_true", help="Actually delete (default: preview only).")
+
+    mc = sub.add_parser("mcp", help="Run the MCP control server (stdio by default).")
+    mc.add_argument("--db", default=".dev_swarm.db")
+    mc.add_argument("--allowed-root", action="append", default=[])
+    mc.add_argument("--config", default=None)
+    mc.add_argument("--transport", choices=["stdio", "http"], default="stdio")
+    mc.add_argument("--host", default="127.0.0.1")
+    mc.add_argument("--port", type=int, default=8766)
     return p
 
 
@@ -108,19 +116,9 @@ def _store_for(db: str) -> "RunStore":
 
 
 def _parse_time(value: str) -> str:
-    """Accept ISO timestamps or `<N>d|h|m` ago shorthands; return ISO string."""
-    import re
-    from datetime import datetime, timedelta, timezone
+    from .stats import parse_time
 
-    m = re.fullmatch(r"(\d+)([dhm])", value.strip())
-    if m:
-        n, unit = int(m.group(1)), m.group(2)
-        delta = {"d": timedelta(days=n), "h": timedelta(hours=n), "m": timedelta(minutes=n)}[unit]
-        return (datetime.now(timezone.utc) - delta).isoformat()
-    try:
-        return datetime.fromisoformat(value).isoformat()
-    except ValueError:
-        raise ValueError(f"bad time {value!r} (expected ISO or e.g. '7d')")
+    return parse_time(value)
 
 
 def _present_run_row(row: dict) -> dict:
@@ -246,6 +244,19 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_prune(args)
     if args.cmd == "cleanup-branches":
         return _cmd_cleanup_branches(args)
+    if args.cmd == "mcp":
+        from .mcp_server import MCPUnavailable, serve
+
+        try:
+            serve(db=args.db, allowed_roots=args.allowed_root or None, config_path=args.config,
+                  transport=args.transport, host=args.host, port=args.port)
+        except MCPUnavailable as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        except (RuntimeError, ValueError) as exc:
+            print(f"invalid configuration: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if args.cmd == "status":
         try:
             res = load_run(args.run_id, args.store_dir)
@@ -478,9 +489,7 @@ def _cmd_export(args) -> int:
 
 
 def _cmd_stats(args) -> int:
-    import json as _json
-    from collections import Counter
-    from datetime import datetime
+    from .stats import compute_stats
 
     try:
         since = _parse_time(args.since) if args.since else None
@@ -489,57 +498,28 @@ def _cmd_stats(args) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     store = _store_for(args.db)
-    rows = store.list_runs_filtered(workspace_like=args.workspace, since=since, until=until, limit=100000)
-    if not rows:
+    s = compute_stats(store, workspace_like=args.workspace, since=since, until=until)
+    if not s["runs"]:
         print("no runs match")
         return 0
-    by_outcome: Counter = Counter(r["outcome"] for r in rows)
-    term = [r for r in rows if r["outcome"] != "RUNNING"]
-    done = by_outcome.get("DONE", 0)
-    print(f"runs: {len(rows)} (terminal: {len(term)})")
-    print("by outcome: " + ", ".join(f"{k}={v}" for k, v in sorted(by_outcome.items())))
-    if term:
-        print(f"success rate: {done / len(term):.0%}  avg iterations: {sum(r['iterations'] for r in term) / len(term):.1f}")
-    durs = []
-    for r in term:
-        try:
-            a, b = r.get("created_at"), r.get("finished_at")
-            if a and b:
-                durs.append((datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds())
-        except Exception:
-            pass
-    if durs:
-        print(f"avg duration: {sum(durs) / len(durs):.0f}s over {len(durs)} finished runs")
-    fails: Counter = Counter()
-    tok_in = tok_out = 0
-    tok_by_model: Counter[str] = Counter()
-    tok_by_ws: Counter[str] = Counter()
-    for r in rows:
-        for ev in store.all_events(r["run_id"]):
-            try:
-                p = _json.loads(ev["payload"]) if isinstance(ev["payload"], str) else ev["payload"]
-            except Exception:
-                continue
-            if ev["kind"] == "step" and not p.get("ok", True):
-                fails[p.get("step", "?")] += 1
-            if ev["kind"] == "step" and p.get("tokens_in") is not None:
-                ti, to = int(p["tokens_in"]), int(p.get("tokens_out") or 0)
-                tok_in += ti
-                tok_out += to
-                tok_by_model[p.get("model") or "unknown"] += ti + to
-                tok_by_ws[r["workspace_dir"]] += ti + to
-    if fails:
-        print("top failing steps: " + ", ".join(f"{s}×{n}" for s, n in fails.most_common(5)))
-    if tok_in or tok_out:
-        print(f"tokens: in={tok_in} out={tok_out}")
-        print("tokens by model: " + ", ".join(f"{m}={n}" for m, n in tok_by_model.most_common(5)))
+    print(f"runs: {s['runs']} (terminal: {s['terminal']})")
+    print("by outcome: " + ", ".join(f"{k}={v}" for k, v in s["by_outcome"].items()))
+    if s["terminal"]:
+        print(f"success rate: {s['success_rate']:.0%}  avg iterations: {s['avg_iterations']:.1f}")
+    if s["durations_n"]:
+        print(f"avg duration: {s['avg_duration_s']:.0f}s over {s['durations_n']} finished runs")
+    if s["top_failing_steps"]:
+        print("top failing steps: " + ", ".join(f"{x['step']}×{x['count']}" for x in s["top_failing_steps"]))
+    tok = s["tokens"]
+    if tok["in"] or tok["out"]:
+        print(f"tokens: in={tok['in']} out={tok['out']}")
+        print("tokens by model: " + ", ".join(f"{x['model']}={x['tokens']}" for x in tok["by_model"]))
         print("tokens by workspace:")
-        for ws, n in tok_by_ws.most_common(10):
-            print(f"  {n:8}  {ws}")
-    by_ws: Counter = Counter(r["workspace_dir"] for r in rows)
+        for x in tok["by_workspace"]:
+            print(f"  {x['tokens']:8}  {x['workspace']}")
     print("by workspace:")
-    for ws, n in by_ws.most_common(10):
-        print(f"  {n:4}  {ws}")
+    for x in s["by_workspace"]:
+        print(f"  {x['runs']:4}  {x['workspace']}")
     return 0
 
 
