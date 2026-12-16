@@ -43,10 +43,10 @@ def compute_stats(store: RunStore, workspace_like: str | None = None,
     tok_in = tok_out = 0
     tok_by_model: Counter[str] = Counter()
     tok_by_ws: Counter[str] = Counter()
-    for ws_dir, step, ok, model, tin, tout in store.step_signals(
+    for ws_dir, step, ok, model, count, tin, tout in store.step_signal_totals(
             workspace_like=workspace_like, since=since, until=until):
         if ok is not None and not ok:
-            fails[step or "?"] += 1
+            fails[step or "?"] += int(count)
         if tin is not None:
             ti, to = int(tin), int(tout or 0)
             tok_in += ti

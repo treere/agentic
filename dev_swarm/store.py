@@ -106,6 +106,10 @@ class RunStore:
                     "WHERE run_id = ?",
                     (_now(), rid),
                 )
+                conn.execute(
+                    "INSERT INTO events(run_id, kind, payload, ts) VALUES(?, 'interrupted', ?, ?)",
+                    (rid, json.dumps({"note": "owner process gone (restart)"}), _now()),
+                )
             return len(stale)
 
     def update_run(self, run_id: str, fields: dict[str, Any]) -> None:
@@ -201,12 +205,13 @@ class RunStore:
                 entry["active"] = entry["active"] or r["outcome"] == "RUNNING"
         return out
 
-    def step_signals(self, workspace_like: str | None = None, since: str | None = None,
-                     until: str | None = None) -> list[tuple[Any, ...]]:
-        """(workspace_dir, step, ok, model, tokens_in, tokens_out) for all step events.
+    def step_signal_totals(self, workspace_like: str | None = None, since: str | None = None,
+                           until: str | None = None) -> list[tuple[Any, ...]]:
+        """Aggregated step signals: (workspace_dir, step, ok, model, count, tokens_in, tokens_out).
 
-        One joined query with JSON extraction instead of one events query
-        per run. Columns may be None where the payload lacks the field.
+        One joined GROUP BY query with JSON extraction — aggregation happens
+        in SQLite, so cost scales with distinct groups, not total events.
+        Token sums are None for groups whose events reported no usage.
         """
         clauses: list[str] = ["e.kind = 'step'"]
         params: list[Any] = []
@@ -222,20 +227,17 @@ class RunStore:
         where = " AND ".join(clauses)
         with self._connect() as conn:
             return conn.execute(
-                "SELECT r.workspace_dir, "
-                "json_extract(e.payload, '$.step'), "
-                "json_extract(e.payload, '$.ok'), "
-                "json_extract(e.payload, '$.model'), "
-                "json_extract(e.payload, '$.tokens_in'), "
-                "json_extract(e.payload, '$.tokens_out') "
-                f"FROM events e JOIN runs r ON r.run_id = e.run_id WHERE {where}",
+                "SELECT r.workspace_dir AS ws, "
+                "json_extract(e.payload, '$.step') AS step, "
+                "json_extract(e.payload, '$.ok') AS ok, "
+                "json_extract(e.payload, '$.model') AS model, "
+                "COUNT(*), "
+                "SUM(json_extract(e.payload, '$.tokens_in')), "
+                "SUM(json_extract(e.payload, '$.tokens_out')) "
+                f"FROM events e JOIN runs r ON r.run_id = e.run_id WHERE {where} "
+                "GROUP BY ws, step, ok, model",
                 params,
             ).fetchall()
-
-    def distinct_workspaces(self) -> list[str]:
-        with self._connect() as conn:
-            rows = conn.execute("SELECT DISTINCT workspace_dir FROM runs WHERE workspace_dir != ''").fetchall()
-            return [r[0] for r in rows]
 
     def all_events(self, run_id: str) -> list[dict[str, Any]]:
         """All stored events for a run, in order (for export)."""
@@ -268,9 +270,9 @@ class RunStore:
 
     # -- events ----------------------------------------------------------
     def append_event(self, run_id: str, kind: str, payload: dict[str, Any]) -> None:
+        # No placeholder run row: events for unknown runs stay invisible
+        # orphans instead of surfacing as blank ghost runs in listings.
         with self._connect() as conn:
-            conn.execute("INSERT OR IGNORE INTO runs(run_id, task, workspace_dir, created_at) VALUES(?, '', '', ?)",
-                         (run_id, _now()))
             conn.execute(
                 "INSERT INTO events(run_id, kind, payload, ts) VALUES(?,?,?,?)",
                 (run_id, kind, json.dumps(payload), _now()),

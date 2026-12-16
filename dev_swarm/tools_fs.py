@@ -13,11 +13,21 @@ def read_file(ws: Workspace, rel: str) -> str:
         return ws.resolve(rel).read_text()
 
 
+def validate_write_path(ws: Workspace, rel: str) -> Path:
+    """Resolve *rel* for writing; reject escapes and anything inside `.git`.
+
+    The `.git` check runs on the RESOLVED path, so a symlink inside the
+    workspace pointing into `.git` cannot smuggle the write past it.
+    """
+    target = ws.resolve(rel)
+    if ".git" in target.relative_to(ws.root).parts:
+        raise ValueError(f"refusing to write inside .git: {rel!r}")
+    return target
+
+
 def write_file(ws: Workspace, rel: str, content: str) -> str:
     with span("tool.write_file", path=rel, bytes=len(content)):
-        if ".git" in Path(rel).parts:
-            raise ValueError(f"refusing to write inside .git: {rel!r}")
-        target = ws.resolve(rel)
+        target = validate_write_path(ws, rel)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
         return str(target.relative_to(ws.root))

@@ -109,14 +109,23 @@ def run_custom_text(output_type: type, system: str, prompt: str, model: str,
         return None
 
 
+def _llm_timeout() -> float:
+    try:
+        return float((env_get("DEV_SWARM_LLM_TIMEOUT") or "300").strip())
+    except ValueError:
+        return 300.0
+
+
 def build_agent(output_type: type, system: str, model: str, toolsets: list | None = None,
                 session_id: str | None = None):
     """Build a pydantic-ai agent for *model* (custom endpoint or stock string)."""
     if not is_custom(model):
         from pydantic_ai import Agent  # type: ignore
 
+        # Bound stock calls too: without a timeout, a stalled endpoint pins
+        # the run (and its workspace lock) and ignores operator cancel.
         return Agent(model, output_type=output_type, system_prompt=system,  # type: ignore[arg-type]
-                     toolsets=toolsets or [])
+                     toolsets=toolsets or [], model_settings={"timeout": _llm_timeout()})
     base_url = _base_url()
     if not base_url:
         raise ModelConfigError(
@@ -139,14 +148,10 @@ def build_agent(output_type: type, system: str, model: str, toolsets: list | Non
     # accepts "auto"): let the model decide, structured-output tool included.
     # Stock pydantic-ai strings keep default behavior.
     settings = {"tool_choice": "auto"}
-    try:
-        llm_timeout = float((env_get("DEV_SWARM_LLM_TIMEOUT") or "300").strip())
-    except ValueError:
-        llm_timeout = 300.0
     # Explicit bounds: the SDK defaults (600s read x retries) can pin a
     # workspace lock for half an hour on a hung endpoint.
     client = AsyncOpenAI(base_url=base_url, api_key=api_key, default_headers=headers,
-                         timeout=llm_timeout, max_retries=1)
+                         timeout=_llm_timeout(), max_retries=1)
     provider = OpenAIProvider(openai_client=client)
     if _wire() == "responses":
         from pydantic_ai.models.openai import OpenAIResponsesModel  # type: ignore

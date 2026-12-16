@@ -131,10 +131,15 @@ def _lock(ws: Workspace) -> None:
         with _HELD_LOCKS_GUARD:
             _HELD_LOCKS[key] = ("excl", fd)
         return
-    f = open(path, "a+")
+    try:
+        f = open(path, "a+")
+    except OSError as exc:
+        # e.g. a foreign-owned pre-created lock file in /tmp: report busy,
+        # don't crash the run with a raw PermissionError traceback.
+        raise WorkspaceBusyError(f"workspace busy: {ws.root} ({exc})")
     try:
         fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    except (BlockingIOError, OSError):
         f.close()
         raise WorkspaceBusyError(f"workspace busy: {ws.root}")
     with _HELD_LOCKS_GUARD:

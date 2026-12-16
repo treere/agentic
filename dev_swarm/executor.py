@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -15,6 +16,8 @@ from .observability import add_secret, event
 from .orchestrator import Roles, WorkspaceBusyError
 from .store import RunStore
 from .workspace import Workspace
+
+_SECRET_KEY_RE = re.compile(r"(key|token|secret|password|passwd)", re.I)
 
 
 class Executor:
@@ -47,6 +50,11 @@ class Executor:
         # redaction alone misses values printed without a `key=` label.
         for secret_value in env_snapshot.values():
             add_secret(secret_value)
+        # The snapshot excludes keys present in the real environment — the
+        # common deploy style (exported API key) — so register those too.
+        for env_name, env_value in os.environ.items():
+            if _SECRET_KEY_RE.search(env_name):
+                add_secret(env_value)
         from .memory import build_digest
 
         memory_digest = build_digest(self.store, key)

@@ -302,3 +302,158 @@ def test_run_task_writes_no_file_by_default(tmp_path: Path):
     result = RunResult(task="t", workspace_dir=str(tmp_path))
     assert _persist(result, "") is None
     assert not list(tmp_path.glob("*.json"))
+
+
+# --- second audit round -------------------------------------------------------
+
+def test_write_file_rejects_symlink_into_git(tmp_path: Path):
+    d = _repo(tmp_path)
+    (d / "hooks").symlink_to(d / ".git" / "hooks", target_is_directory=True)
+    ws = Workspace(str(d))
+    with pytest.raises(ValueError, match=r"\.git"):
+        tools_fs.write_file(ws, "hooks/pre-commit", "#!/bin/sh\n")
+    assert not (d / ".git" / "hooks" / "pre-commit").exists()
+
+
+def test_reviewer_rejects_new_conftest(tmp_path: Path):
+    d = _repo(tmp_path, {"test_x.py": "def test_bad():\n    assert False\n"})
+    (d / "conftest.py").write_text(
+        "def pytest_sessionfinish(session, exitstatus):\n    session.exitstatus = 0\n")
+    ctx = AgentContext(ws=Workspace(str(d)), config=RunConfig(), run_id="r9", task="t")
+    verdict = review(ctx, Plan(summary="p"),
+                     CodeChange(summary="c", changed_files=["conftest.py"]),
+                     TestReport(passed=True, exit_code=0))
+    assert verdict.approved is False
+    assert "conftest.py" in verdict.comments
+
+
+def test_integrator_clean_tree_never_falsely_succeeds(tmp_path: Path):
+    d = _repo(tmp_path)
+    ctx = AgentContext(ws=Workspace(str(d)), config=RunConfig(), run_id="zz9", task="Nothing task")
+    first = integrate(ctx)
+    second = integrate(ctx)
+    assert first.committed is False and second.committed is False
+    assert "nothing to commit" in (second.error or "")
+
+
+def test_service_diff_uses_recorded_base_commit(tmp_path: Path):
+    import json as _json
+
+    from fastapi.testclient import TestClient
+
+    from dev_swarm.service import create_app
+
+    d = _repo(tmp_path, {"base.txt": "b\n"})
+    _git(d, "checkout", "-qb", "dev")
+    (d / "dev_only.txt").write_text("d\n")
+    _git(d, "add", "-A"); _git(d, "commit", "-qm", "dev work")
+    dev_tip = subprocess.run(["git", "rev-parse", "dev"], cwd=d, capture_output=True,
+                             text=True, check=True).stdout.strip()
+    _git(d, "checkout", "-qb", "agent/x")
+    (d / "change.txt").write_text("c\n")
+    _git(d, "add", "-A"); _git(d, "commit", "-qm", "agent work")
+    _git(d, "checkout", "-q", "main")
+
+    store = RunStore(tmp_path / "db.sqlite")
+    store.create_run("run1", "t", str(d))
+    store.update_run("run1", {"outcome": "DONE", "phase": "done",
+                              "integration": _json.dumps(
+                                  {"branch": "agent/x", "commit": "x", "base_commit": dev_tip})})
+    app = create_app(tmp_path / "db.sqlite")
+    try:
+        resp = TestClient(app, raise_server_exceptions=False).get("/runs/run1/diff")
+        assert resp.status_code == 200
+        assert [f["path"] for f in resp.json()["files"]] == ["change.txt"]
+    finally:
+        app.state.executor.shutdown()
+
+
+def test_command_timeout_kills_grandchildren(tmp_path: Path):
+    ws = Workspace(str(_repo(tmp_path)))
+    start = time.monotonic()
+    res = run_command(ws, ["sh", "-c", "sleep 6 & echo hi"], timeout=1)
+    assert time.monotonic() - start < 4
+    assert res.timed_out is True and res.exit_code == 124
+
+
+def test_reviewer_prompt_includes_untracked_content(tmp_path: Path):
+    from dev_swarm.agents import reviewer as reviewer_mod
+
+    d = _repo(tmp_path, {"app.py": "x = 1\n"})
+    (d / "newmod.py").write_text("MARKER_CONTENT_123 = True\n")
+    captured: dict = {}
+
+    def fake_llm(ctx, output_type, prompt, default_system):
+        captured["prompt"] = prompt
+        return reviewer_mod._ReviewLLM(approved=True, comments="ok")
+
+    ctx = AgentContext(ws=Workspace(str(d)), config=RunConfig(), run_id="r3", task="t")
+    with patch.object(reviewer_mod, "run_agent_llm", fake_llm):
+        verdict = review(ctx, Plan(summary="p"),
+                         CodeChange(summary="c", changed_files=["newmod.py"]),
+                         TestReport(passed=True, exit_code=0))
+    assert verdict.approved is True
+    assert "MARKER_CONTENT_123" in captured["prompt"]
+
+
+def test_coder_files_mode_escape_applies_nothing(tmp_path: Path):
+    d = _repo(tmp_path)
+    ws = Workspace(str(d))
+    ctx = AgentContext(ws=ws, config=RunConfig(), run_id="t1", task="t")
+    fake = coder_mod._CoderLLM(summary="s", files={"good.py": "x = 1\n", "../evil.py": "y\n"})
+    with patch.object(coder_mod, "run_agent_llm", return_value=fake):
+        with pytest.raises(ValueError):
+            coder_mod.apply_changes(ctx, Plan(summary="p"))
+    assert not (d / "good.py").exists()
+
+
+def test_executor_registers_real_env_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    secret = "env-token-value-987654"
+    monkeypatch.setenv("MY_API_TOKEN", secret)
+    d = _repo(tmp_path)
+    from dev_swarm.executor import Executor
+
+    store = RunStore(tmp_path / "s2.db")
+    ex = Executor(store)
+    try:
+        ex.submit("hello", str(d))
+        assert secret not in redact(f"leak {secret}")
+    finally:
+        ex.shutdown()
+
+
+def test_cli_invalid_timeout_returns_2(tmp_path: Path):
+    from dev_swarm.cli import main
+
+    d = _repo(tmp_path)
+    assert main(["run", "--task", "x", "--dir", str(d), "--timeout", "-5"]) == 2
+
+
+def test_lock_foreign_owned_file_is_busy_not_crash(tmp_path: Path):
+    from dev_swarm.orchestrator import _lock_path
+
+    d = _repo(tmp_path)
+    ws = Workspace(str(d))
+    lock_file = _lock_path(ws)
+    lock_file.write_text("")
+    lock_file.chmod(0o000)
+    try:
+        with pytest.raises(WorkspaceBusyError):
+            _lock(ws)
+    finally:
+        lock_file.chmod(0o644)
+        lock_file.unlink(missing_ok=True)
+
+
+def test_append_event_creates_no_ghost_run(tmp_path: Path):
+    store = RunStore(tmp_path / "g.db")
+    store.append_event("no-such-run", "step", {"step": "x"})
+    assert store.get_run("no-such-run") is None
+
+
+def test_stale_sweep_writes_interrupted_event(tmp_path: Path):
+    store = RunStore(tmp_path / "sw.db")
+    store.create_run("legacy", "t", "/somewhere")
+    store.interrupt_stale_runs(os.getpid(), "2999-01-01T00:00:00+00:00")
+    kinds = [e["kind"] for e in store.all_events("legacy")]
+    assert "interrupted" in kinds

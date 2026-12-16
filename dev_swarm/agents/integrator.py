@@ -16,17 +16,22 @@ def integrate(ctx: AgentContext) -> IntegrationResult:
             tools_git.create_branch(ctx.ws, branch)
             message = f"agent({ctx.run_id}): {ctx.task.strip()[:72]}"
             head_before = tools_git.head_commit(ctx.ws)
+            # Retry after a failed push: this run's commit already sits on
+            # the branch; reuse it instead of failing on a clean tree. Only
+            # when the branch carries commits beyond its merge-base with a
+            # default branch — a merely pre-created empty branch (tip ==
+            # merge-base) has nothing to reuse and must fail as before.
+            reuse_base = ""
             if existed and not tools_git.status(ctx.ws):
-                # Retry after a failed push: this run's commit already sits
-                # on the branch; reuse it instead of failing on a clean tree.
-                commit = head_before
-                base_commit = ""
                 for ref in tools_git.DEFAULT_BRANCHES:
                     if tools_git.branch_exists(ctx.ws, ref):
-                        base_commit = tools_git.merge_base(ctx.ws, ref, branch)
+                        mb = tools_git.merge_base(ctx.ws, ref, branch)
+                        if mb and mb != head_before:
+                            reuse_base = mb
                         break
-                if not base_commit:
-                    base_commit = tools_git.parent_commit(ctx.ws, commit)
+            if reuse_base:
+                commit = head_before
+                base_commit = reuse_base
             else:
                 commit = tools_git.commit_all(ctx.ws, message)
                 base_commit = head_before

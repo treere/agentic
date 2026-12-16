@@ -295,14 +295,18 @@ def main(argv: list[str] | None = None) -> int:
     from .dotenv import ensure_env
 
     ensure_env(args.env_file, str(ws))
-    config = RunConfig(
-        max_iterations=args.max_iterations,
-        command_timeout=args.timeout,
-        allow_push=args.push, open_pr=args.open_pr, worktree=args.worktree,
-        base_branch=args.base_branch,
-        model=args.model,
-        store_dir=args.store_dir,
-    )
+    try:
+        config = RunConfig(
+            max_iterations=args.max_iterations,
+            command_timeout=args.timeout,
+            allow_push=args.push, open_pr=args.open_pr, worktree=args.worktree,
+            base_branch=args.base_branch,
+            model=args.model,
+            store_dir=args.store_dir,
+        )
+    except ValueError as exc:
+        print(f"invalid run options: {exc}", file=sys.stderr)
+        return 2
     try:
         from .config import resolve_pipeline
 
@@ -426,7 +430,7 @@ def _collect_diff(row: dict) -> dict:
         if not branch:
             return {"unavailable": "no committed branch"}
         ws = Workspace(row["workspace_dir"])
-        d = tools_git.branch_diff(ws, branch)
+        d = tools_git.branch_diff(ws, branch, base_ref=(integration or {}).get("base_commit") or "")
         d["diff"] = d["diff"][:20000]
         return d
     except Exception as exc:

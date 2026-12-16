@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import threading
 import time
@@ -33,14 +35,28 @@ def run_command(
             proc = subprocess.Popen(
                 argv, cwd=str(ws.root),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                start_new_session=True,
             )
         except OSError as exc:
             return CommandResult(exit_code=127, stdout="", stderr=str(exc)[:2000])
+
+        def _kill_group() -> None:
+            # Kill the whole group: grandchildren left behind would keep the
+            # stdout/stderr pipes open and block the final drain for as long
+            # as they live, defeating the timeout entirely.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
         deadline = time.monotonic() + timeout
         out = err = ""
         while True:
             if cancel is not None and cancel.is_set():
-                proc.kill()
+                _kill_group()
                 try:
                     proc.wait(timeout=5)
                 except Exception:
@@ -48,8 +64,11 @@ def run_command(
                 return CommandResult(exit_code=-1, stdout="", stderr="", cancelled=True)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                proc.kill()
-                out, err = proc.communicate()
+                _kill_group()
+                try:
+                    out, err = proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    out, err = "", ""
                 return CommandResult(exit_code=124, stdout=(out or "")[-OUTPUT_LIMIT:],
                                      stderr=(err or "")[-OUTPUT_LIMIT:], timed_out=True)
             try:

@@ -209,7 +209,8 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
             raise HTTPException(409, f"run {run_id} has no committed branch yet")
         try:
             ws = Workspace(row["workspace_dir"])
-            return tools_git.branch_diff(ws, branch)
+            return tools_git.branch_diff(ws, branch,
+                                         base_ref=(integration or {}).get("base_commit") or "")
         except ValueError as exc:
             raise HTTPException(409, str(exc))
 
@@ -230,9 +231,9 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
 
 def _runs_snapshot(store: RunStore, workspace: str | None = None) -> list[dict[str, Any]]:
     if workspace:
-        rows = store.list_runs_filtered(workspace_exact=workspace, limit=100000)
+        rows = store.list_runs_filtered(workspace_exact=workspace, limit=100000, light=True)
     else:
-        rows = store.list_runs()
+        rows = store.list_runs_filtered(limit=100, light=True)
     return [_present_summary(r) for r in rows]
 
 
@@ -268,6 +269,8 @@ def _runs_snapshot_cached(store: RunStore, workspace: str | None = None, ttl: fl
     if hit is not None and now - hit[0] < ttl:
         return hit[1]
     rows = _runs_snapshot(store, workspace=workspace)
+    if len(_SNAP_CACHE) > 64:
+        _SNAP_CACHE.clear()  # bound growth: entries rebuild within one TTL
     _SNAP_CACHE[key] = (now, rows)
     return rows
 

@@ -115,10 +115,9 @@ def summarize_projects(store: RunStore, roots: list[str],
                        scan_paths: set[str] | None = None) -> list[dict[str, Any]]:
     """Merge scan discoveries with fresh history-derived projects, sorted by last activity."""
     paths: set[str] = set(scan_project_paths(roots) if scan_paths is None else scan_paths) if roots else set()
-    for wd in store.distinct_workspaces():
-        if wd:
-            paths.add(resolved(wd))
     stats_by_ws = store.workspace_stats()
+    for wd in stats_by_ws:
+        paths.add(resolved(wd))
     by_ws: dict[str, dict[str, Any]] = {}
     for wd, entry in stats_by_ws.items():
         by_ws[resolved(wd)] = entry

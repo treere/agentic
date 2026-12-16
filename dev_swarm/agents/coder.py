@@ -69,6 +69,10 @@ def apply_changes(ctx: AgentContext, plan: Plan, feedback: str = "") -> CodeChan
                 pending[path] = content
                 if path not in order:
                     order.append(path)
+            # Pre-validate every target (escapes, .git) before writing any:
+            # files-mode paths otherwise fail mid-write-loop, half-applied.
+            for path in order:
+                tools_fs.validate_write_path(ctx.ws, path)
             changed = [tools_fs.write_file(ctx.ws, path, pending[path]) for path in order]
             return CodeChange(summary=llm.summary, changed_files=changed)
         # Fallback without a model: record the task trail so the run is observable.

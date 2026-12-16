@@ -149,7 +149,8 @@ class ControlPlane:
             raise ValueError(f"run {run_id} has no committed branch yet")
         try:
             ws = Workspace(row["workspace_dir"])
-            return tools_git.branch_diff(ws, branch)
+            return tools_git.branch_diff(ws, branch,
+                                         base_ref=(integration or {}).get("base_commit") or "")
         except ValueError as exc:
             raise ValueError(str(exc)) from exc
 

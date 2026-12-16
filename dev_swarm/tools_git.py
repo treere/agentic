@@ -208,6 +208,16 @@ def merge_base(ws: Workspace, a: str, b: str) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
+def untracked_paths(ws: Workspace, paths: list[str]) -> list[str]:
+    """Subset of *paths* that are currently untracked (new files, not in HEAD)."""
+    if not paths:
+        return []
+    proc = _git(ws, "ls-files", "--others", "--exclude-standard", "--", *paths)
+    if proc.returncode != 0:
+        return []
+    return [line for line in proc.stdout.splitlines() if line]
+
+
 def working_tree_diff(ws: Workspace, cap: int = 20_000) -> str:
     """Bounded `git diff HEAD` patch (tracked changes, staged or not)."""
     with span("tool.git_diff_head"):

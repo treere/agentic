@@ -34,6 +34,18 @@ def review(
                 comments=f"verification did not pass: {report.error or report.command}",
                 requested_changes=["make verification pass"],
             )
+        # Collection-controlling files are reject-on-any-change: even a NEW
+        # conftest.py can force a failing suite to exit 0 (sessionfinish
+        # exitstatus hack) while deleting zero lines.
+        carriers = [f for f in change.changed_files if _is_config_carrier(f)]
+        if carriers:
+            return ReviewVerdict(
+                approved=False,
+                comments=("change touches test-runner config file(s) "
+                          f"({', '.join(carriers)}); adding or editing conftest/config "
+                          "can silently change what verification runs"),
+                requested_changes=["leave test-runner config files unchanged; put new tests in test files"],
+            )
         test_files = [f for f in change.changed_files if _is_protected_test_path(f)]
         if test_files:
             # Tests are append-only: new tests may be added, but existing test
@@ -68,6 +80,28 @@ def review(
             patch = tools_git.working_tree_diff(ctx.ws, cap=16000)
         except Exception:
             patch = diff
+        # `git diff HEAD` cannot see untracked files; show their contents
+        # (bounded) or the reviewer approves new code blind.
+        try:
+            new_files = tools_git.untracked_paths(ctx.ws, change.changed_files)
+        except Exception:
+            new_files = []
+        if new_files:
+            from .. import tools_fs
+
+            chunks: list[str] = []
+            budget = 8000
+            for rel in new_files:
+                if budget <= 0:
+                    break
+                try:
+                    content = tools_fs.read_file(ctx.ws, rel)[:2000]
+                except Exception:
+                    continue
+                chunks.append(f"--- {rel} (new file)\n{content}")
+                budget -= len(content)
+            if chunks:
+                patch += "\n\nNew files:\n" + "\n".join(chunks)
         prompt = (
             f"Task: {ctx.task}\nPlan: {plan.summary}\nChanged: {change.changed_files}\n"
             f"Diff:\n{patch}\nStatus:\n{dirty}\nTest output:\n{report.output_tail[-2000:]}\n"
@@ -87,6 +121,12 @@ def review(
 _TEST_SETTING = re.compile(r"pytest|addopts|testpaths|pythonpath", re.I)
 _PROTECTED_CONFIGS = {"pytest.ini", "setup.cfg", "tox.ini", "conftest.py"}
 _PROTECTED_SUFFIXES = (".py", ".js", ".ts", ".sh", ".java", ".go", ".rb", ".rs")
+
+
+def _is_config_carrier(path: str) -> bool:
+    """Files that control test collection/exit status: any change is rejected."""
+    name = path.replace("\\", "/").rstrip("/").split("/")[-1].lower()
+    return name in _PROTECTED_CONFIGS
 
 
 def _is_protected_test_path(path: str) -> bool:
