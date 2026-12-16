@@ -1,0 +1,77 @@
+"""Git tools: workspace-bound, policy-guarded (never push default branch)."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+
+from .observability import span
+from .workspace import Workspace
+
+DEFAULT_BRANCHES = {"main", "master"}
+
+
+class GitPolicyError(ValueError):
+    pass
+
+
+def _git(ws: Workspace, *args: str, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args], cwd=str(ws.root), capture_output=True, text=True, timeout=timeout
+    )
+
+
+def status(ws: Workspace) -> str:
+    with span("tool.git_status"):
+        return _git(ws, "status", "--short").stdout.strip()
+
+
+def diff_stat(ws: Workspace) -> str:
+    with span("tool.git_diff"):
+        return _git(ws, "diff", "--stat").stdout.strip()
+
+
+def current_branch(ws: Workspace) -> str:
+    out = _git(ws, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    return out
+
+
+def create_branch(ws: Workspace, name: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9/_.\-]+", name):
+        raise GitPolicyError(f"invalid branch name: {name!r}")
+    with span("tool.git_branch", name=name):
+        proc = _git(ws, "checkout", "-b", name)
+        if proc.returncode != 0 and "already exists" not in (proc.stderr or ""):
+            raise RuntimeError(proc.stderr.strip() or f"cannot create branch {name}")
+        if proc.returncode != 0:  # exists -> just switch
+            sw = _git(ws, "checkout", name)
+            if sw.returncode != 0:
+                raise RuntimeError(sw.stderr.strip())
+
+
+def commit_all(ws: Workspace, message: str) -> str:
+    with span("tool.git_commit"):
+        _git(ws, "add", "-A")
+        proc = _git(ws, "commit", "-m", message)
+        if proc.returncode != 0:
+            combined = (proc.stdout or "") + (proc.stderr or "")
+            if "nothing to commit" in combined:
+                raise RuntimeError("nothing to commit")
+            raise RuntimeError(combined.strip() or "git commit failed")
+        return _git(ws, "rev-parse", "HEAD").stdout.strip()
+
+
+def push(ws: Workspace, branch: str, *, allow_push: bool) -> None:
+    if branch in DEFAULT_BRANCHES:
+        raise GitPolicyError(f"refusing to push default branch {branch!r}")
+    if not allow_push:
+        raise GitPolicyError("push is disabled (set allow_push to enable)")
+    with span("tool.git_push", branch=branch):
+        proc = _git(ws, "push", "-u", "origin", branch)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout).strip() or "git push failed")
+
+
+def task_branch_name(run_id: str, task: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", task.lower()).strip("-")[:30] or "task"
+    return f"agent/{run_id}-{slug}"

@@ -1,0 +1,39 @@
+"""Programmatic entry: run_task(task, workspace_dir, config) -> RunResult."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from uuid import uuid4
+
+from .models import RunConfig, RunResult
+from .observability import event
+from .orchestrator import Roles, run_orchestration
+
+
+def run_task(
+    task: str, workspace_dir: str, config: RunConfig | None = None,
+    roles: Roles | None = None,
+) -> RunResult:
+    config = config or RunConfig()
+    run_id = uuid4().hex[:12]
+    result = run_orchestration(task, workspace_dir, config, run_id=run_id, roles=roles)
+    event(result.run_id, "result", outcome=result.outcome)
+    _persist(result, config.store_dir)
+    return result
+
+
+def _persist(result: RunResult, store_dir: str) -> Path | None:
+    try:
+        dest = Path(store_dir)
+        dest.mkdir(parents=True, exist_ok=True)
+        path = dest / f"{result.run_id}.json"
+        path.write_text(json.dumps(result.model_dump(), indent=2))
+        return path
+    except Exception:
+        return None
+
+
+def load_run(run_id: str, store_dir: str = ".dev_swarm_runs") -> RunResult:
+    path = Path(store_dir) / f"{run_id}.json"
+    return RunResult.model_validate_json(path.read_text())

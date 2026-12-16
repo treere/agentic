@@ -1,0 +1,30 @@
+## ADDED Requirements
+
+### Requirement: Trace each run end-to-end
+The system SHALL emit an observability trace per run, with spans for agent invocations and tool calls, compatible with Logfire/OpenTelemetry.
+
+#### Scenario: Run produces nested spans
+- **WHEN** a run executes agents and tools
+- **THEN** a run-level trace contains child spans for each agent phase and each tool call with duration and outcome
+
+#### Scenario: Failures are recorded on spans
+- **WHEN** an agent or tool fails
+- **THEN** the corresponding span records the error status and a redacted error message
+
+### Requirement: Structured run events and logs
+The system SHALL record structured events for state transitions, agent verdicts, and final run outcome.
+
+#### Scenario: State transition is logged
+- **WHEN** the orchestrator moves between phases
+- **THEN** an event is emitted containing run id, from/to phase, and timestamp
+
+#### Scenario: Final result is inspectable
+- **WHEN** a run finishes (DONE or FAILED)
+- **THEN** the run record includes outcome, phase history, iteration count, and references to produced artifacts (branch/commit, test report)
+
+### Requirement: Secret-safe telemetry
+The system SHALL redact secrets and sensitive environment values from logged tool arguments and trace attributes.
+
+#### Scenario: Secret value is not emitted
+- **WHEN** a tool call includes an argument or environment value marked sensitive
+- **THEN** the emitted trace/log contains a redacted placeholder instead of the raw value

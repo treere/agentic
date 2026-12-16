@@ -1,0 +1,30 @@
+## ADDED Requirements
+
+### Requirement: Specialized agents with typed contracts
+The system SHALL implement distinct pydantic-ai agents for planning, coding, testing, reviewing, and integrating, each with a typed dependency set and a validated Pydantic output model.
+
+#### Scenario: Agent returns validated structured output
+- **WHEN** an agent completes its phase
+- **THEN** its result is validated against the phase output model (e.g. plan, test report, review verdict) before the orchestrator consumes it
+
+#### Scenario: Invalid agent output is treated as a phase failure
+- **WHEN** an agent produces output that fails validation or a required tool call errors
+- **THEN** the orchestrator records the failure and applies the phase failure/retry policy
+
+### Requirement: Role responsibilities are separated
+The system SHALL constrain each agent to role-appropriate tools and responsibilities.
+
+#### Scenario: Reviewer evaluates without modifying code
+- **WHEN** the reviewer agent runs
+- **THEN** it can read workspace state and run reports but it SHALL NOT write source files or perform git mutations
+
+#### Scenario: Integrator is the only role that commits
+- **WHEN** a run reaches the integrate phase
+- **THEN** only the integrator performs git commit/push actions and only after a passing verification and approving review
+
+### Requirement: Coder applies changes based on plan and feedback
+The system SHALL provide the coder agent with the task, the plan, and any prior test/review feedback for the current run.
+
+#### Scenario: Retry includes failure feedback
+- **WHEN** a run returns to implementation after a failed test or rejected review
+- **THEN** the coder receives the failure details and prior diff context so it can address the reported issues
