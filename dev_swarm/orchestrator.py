@@ -87,6 +87,14 @@ class _RunContext:
     verified: bool = False  # set by any passing verifying step (tester or verify=true command)
     attempts: list[AttemptRecord] = field(default_factory=list)
     command_outputs: dict[str, str] = field(default_factory=dict)
+    tokens_total: int = 0
+
+
+def _stamp(result: RunResult) -> None:
+    """Stamp finished_at at a terminal exit (durations must be real)."""
+    from datetime import datetime, timezone
+
+    result.finished_at = datetime.now(timezone.utc).isoformat()
 
 
 def _lock(ws: Workspace) -> None:
@@ -252,7 +260,8 @@ def _run_command_step(ctx: AgentContext, step: StepDef, run_ctx: _RunContext) ->
 
 
 def _emit_step_event(run_id: str, step: StepDef, outcome: StepOutcome,
-                     ctx: AgentContext, t0: float, role: str = "") -> None:
+                     ctx: AgentContext, t0: float, role: str = "",
+                     tokens: tuple[int, int] | None = None) -> None:
     """Record model + wall time for every executed step (analysis fuel)."""
     from .agents.base import resolve_model
 
@@ -266,6 +275,8 @@ def _emit_step_event(run_id: str, step: StepDef, outcome: StepOutcome,
     }
     if agent_name:
         fields["model"] = resolve_model(ctx) or "heuristic"
+    if tokens is not None:
+        fields["tokens_in"], fields["tokens_out"] = tokens
     event(run_id, "step", **fields)
 
 
@@ -360,6 +371,7 @@ def run_pipeline(
     except WorkspaceBusyError as exc:
         result.outcome = "FAILED"
         result.error = str(exc)
+        _stamp(result)
         return result
 
     by_name = {s.name: i for i, s in enumerate(pipeline.steps)}
@@ -378,12 +390,16 @@ def run_pipeline(
             while idx < len(pipeline.steps):
                 if cancel is not None and cancel.is_set():
                     return _cancelled(result, history)
+                if config.max_tokens > 0 and run_ctx.tokens_total > config.max_tokens:
+                    return _fail(result, history,
+                                 f"token budget exceeded: {run_ctx.tokens_total}>{config.max_tokens}")
                 step = pipeline.steps[idx]
                 ctx = AgentContext(ws=ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
                                    step=step, mcp_servers=pipeline.mcp.servers,
                                    extra_context=recent_command_context(run_ctx))
                 go(_step_phase(step, pipeline))
                 _t0 = time.monotonic()
+                _usage0 = len(getattr(ctx, "token_usage", None) or [])
                 if step.uses == "fail":
                     outcome = StepOutcome(ok=False, feedback=step.message or "aborted by pipeline",
                                           fail_prefix=f"step {step.name!r} failed")
@@ -400,12 +416,19 @@ def run_pipeline(
                         return _fail(result, history, f"step {step.name!r} uses unknown agent {agent_name!r}")
                     outcome = _run_agent_step(role, agent_name, ctx, run_ctx, result, roles, pipeline,
                                               step.name)
+                _step_tokens = None
+                _usage = getattr(ctx, "token_usage", None) or []
+                if len(_usage) > _usage0:
+                    _ti = sum(a for a, _b in _usage[_usage0:])
+                    _to = sum(b for _a, b in _usage[_usage0:])
+                    _step_tokens = (_ti, _to)
+                    run_ctx.tokens_total += _ti + _to
                 if outcome.ok:
                     run_ctx.feedback = ""
                     for w in ctx.runtime_warnings:
                         if w not in result.warnings:
                             result.warnings.append(w)
-                    _emit_step_event(result.run_id, step, outcome, ctx, _t0, role)
+                    _emit_step_event(result.run_id, step, outcome, ctx, _t0, role, _step_tokens)
                     idx += 1
                     continue
                 # cancellation cuts through retry/failure handling
@@ -416,7 +439,7 @@ def run_pipeline(
                 for w in ctx.runtime_warnings:
                     if w not in result.warnings:
                         result.warnings.append(w)
-                _emit_step_event(result.run_id, step, outcome, ctx, _t0, role)
+                _emit_step_event(result.run_id, step, outcome, ctx, _t0, role, _step_tokens)
                 budget = step.retry if step.retry is not None else config.max_iterations
                 if (step.on_fail == "abort" or step_jumps.get(step.name, 0) >= budget
                         or jumps_total >= config.max_iterations):
@@ -431,6 +454,7 @@ def run_pipeline(
                 idx = by_name[target]
             if (unmet := _check_done(result, pipeline, run_ctx)) is not None:
                 return _fail(result, history, unmet)
+            _stamp(result)
             result.outcome = "DONE"
             result.phase = Phase.DONE
             result.phase_history = [*history, Phase.DONE.value]
@@ -455,6 +479,7 @@ def run_orchestration(
 
 
 def _cancelled(result: RunResult, history: list[str]) -> RunResult:
+    _stamp(result)
     result.outcome = "CANCELLED"
     result.phase = Phase.CANCELLED
     result.phase_history = [*history, Phase.CANCELLED.value]
@@ -475,6 +500,7 @@ def _cancelled(result: RunResult, history: list[str]) -> RunResult:
 
 
 def _fail(result: RunResult, history: list[str], error: str) -> RunResult:
+    _stamp(result)
     result.outcome = "FAILED"
     result.phase = Phase.FAILED
     result.phase_history = [*history, Phase.FAILED.value]

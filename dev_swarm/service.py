@@ -36,6 +36,7 @@ class SubmitRequest(BaseModel):
     task: str = Field(min_length=1)
     workspace_dir: str = Field(min_length=1)
     max_iterations: int = 3
+    max_tokens: int = 0
     command_timeout: float = 120.0
     allow_push: bool = False
     model: str | None = None
@@ -145,7 +146,8 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
     def submit_run(req: SubmitRequest) -> dict[str, str]:
         ws = _check_workspace(req.workspace_dir)
         config = RunConfig(
-            max_iterations=req.max_iterations, command_timeout=req.command_timeout,
+            max_iterations=req.max_iterations, max_tokens=req.max_tokens,
+            command_timeout=req.command_timeout,
             allow_push=req.allow_push, model=req.model,
         )
         try:

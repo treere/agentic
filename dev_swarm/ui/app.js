@@ -374,7 +374,7 @@ function paintSteps(runId) {
   box.innerHTML = steps.map((e) => {
     const d = typeof e.data === "object" ? e.data : {};
     const ok = d.ok === false ? "bad" : "ok";
-    const meta = [d.step_kind || d.step || "", d.model || "unknown", d.duration_ms != null ? `${d.duration_ms}ms` : ""].filter(Boolean).join(" · ");
+    const meta = [d.step_kind || d.step || "", d.model || "unknown", d.duration_ms != null ? `${d.duration_ms}ms` : "", d.tokens_in != null ? `${d.tokens_in}/${d.tokens_out} tok` : ""].filter(Boolean).join(" · ");
     return `<span class="pill ${ok}" title="${esc(d.step || "")}">${esc(meta)}</span>`;
   }).join(" ");
 }

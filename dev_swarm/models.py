@@ -30,6 +30,7 @@ class RunConfig(BaseModel):
     """Operator-controlled knobs. Push defaults to OFF (safe-by-default)."""
 
     max_iterations: int = 3
+    max_tokens: int = 0  # 0 = unlimited; cumulative known usage stops the run
     command_timeout: float = 120.0
     allow_push: bool = False
     model: str | None = None  # pydantic-ai model string, e.g. "openai:gpt-4o-mini" or "openai-codex:..."

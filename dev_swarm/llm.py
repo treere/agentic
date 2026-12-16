@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import os
 
+from .dotenv import env_get
+
 CUSTOM_PREFIXES = ("custom:", "openai-compat:")
 
 
@@ -44,19 +46,19 @@ def strip_prefix(model: str) -> str:
 
 
 def _base_url() -> str:
-    return (os.environ.get("DEV_SWARM_API_BASE", "").strip()
-            or os.environ.get("OPENCODE_GO_API_BASE", "").strip())
+    return ((env_get("DEV_SWARM_API_BASE") or "").strip()
+            or (env_get("OPENCODE_GO_API_BASE") or "").strip())
 
 
 def _api_key() -> str:
-    return (os.environ.get("DEV_SWARM_API_KEY", "").strip()
-            or os.environ.get("OPENCODE_GO_API_KEY", "").strip()
+    return ((env_get("DEV_SWARM_API_KEY") or "").strip()
+            or (env_get("OPENCODE_GO_API_KEY") or "").strip()
             or "not-needed")
 
 
 def _wire() -> str:
     """chat or responses (explicit env wins, else auto-detect from base URL)."""
-    forced = os.environ.get("DEV_SWARM_API_WIRE", "").strip().lower()
+    forced = (env_get("DEV_SWARM_API_WIRE") or "").strip().lower()
     if forced in ("chat", "responses"):
         return forced
     if _base_url().rstrip("/").endswith("/responses"):
@@ -64,8 +66,20 @@ def _wire() -> str:
     return "chat"
 
 
+def usage_tuple(result) -> tuple[int, int] | None:
+    """(input, output) tokens from a pydantic-ai result, or None when unreported."""
+    usage = getattr(result, "usage", None)
+    if usage is None:
+        return None
+    try:
+        return (int(getattr(usage, "input_tokens", 0) or 0),
+                int(getattr(usage, "output_tokens", 0) or 0))
+    except Exception:
+        return None
+
+
 def run_custom_text(output_type: type, system: str, prompt: str, model: str,
-                    session_id: str | None = None):
+                    session_id: str | None = None, usage_sink: list | None = None):
     """Run a custom-endpoint model without tool calling (many gateways only
     accept tool_choice="auto"): ask for JSON matching the output schema and
     validate it. Returns the validated object, or None when unparsable."""
@@ -82,6 +96,10 @@ def run_custom_text(output_type: type, system: str, prompt: str, model: str,
     )
     agent = build_agent(str, instruction, model, session_id=session_id)
     result = agent.run_sync(prompt)
+    if usage_sink is not None:
+        u = usage_tuple(result)
+        if u is not None:
+            usage_sink.append(u)
     text = (result.output or "").strip()
     match = re.search(r"\{.*\}", text, re.S)
     candidate = match.group(0) if match else text
@@ -110,7 +128,7 @@ def build_agent(output_type: type, system: str, model: str, toolsets: list | Non
         raise ModelConfigError(f"model {model!r} has an empty name after the prefix")
     api_key = _api_key()
     headers = {"User-Agent": "dev-swarm/0.1"}
-    session = session_id or os.environ.get("DEV_SWARM_API_SESSION", "").strip()
+    session = session_id or (env_get("DEV_SWARM_API_SESSION") or "").strip()
     if session:
         headers["x-opencode-session"] = session
     from openai import AsyncOpenAI  # type: ignore

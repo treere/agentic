@@ -140,9 +140,14 @@ dev-swarm stats --workspace myproj    # success rate, avg iters/duration, top fa
 dev-swarm prune --older-than 90d      # preview; add --yes to actually delete
 ```
 
-Agent steps record their effective model (`heuristic` when no model is set)
-and duration, so post-mortems show who did what, with what, and how long it
-took. Old events without the fields render as `unknown`.
+Agent steps record their effective model (`heuristic` when no model is set),
+wall time, and provider-reported token usage (input/output) when available, so
+post-mortems show who did what, with what, how long it took, and what it cost
+in tokens. Old events without the fields render as `unknown`. A run can cap
+itself with `max_tokens` (submit body / `RunConfig`, 0 = unlimited): crossing
+the budget between steps ends it FAILED with a clear error. Workspace `.env`
+files are applied per run (snapshot + restore): one project's secrets never
+leak into another project's runs in the same service process.
 
 Active runs show a **Cancel run** button (`DELETE /runs/{id}`): cancellation is
 cooperative — the run stops at the next safe point (a long verify command is

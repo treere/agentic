@@ -39,9 +39,9 @@ class Executor:
         key = str(ws.root)
         # Secrets travel with the project: workspace .env (plus explicit file
         # at the CLI layer) is loaded before the run. Real env always wins.
-        from .dotenv import ensure_env
+        from .dotenv import snapshot_env
 
-        ensure_env(None, key)
+        env_snapshot = snapshot_env(None, key)
         run_id = uuid4().hex[:12]
         token = threading.Event()
         if pipeline is not None:
@@ -62,7 +62,7 @@ class Executor:
             if request is not None:
                 self.store.save_request(run_id, {**request, "pipeline_source": source})
             fut = self._pool.submit(self._run, run_id, task, key, config or RunConfig(), roles,
-                                        pipe, token, source)
+                                        pipe, token, source, env_snapshot)
             self._futures[run_id] = fut
         event(run_id, "submitted", workspace=key)
         return run_id
@@ -83,6 +83,7 @@ class Executor:
             raise ValueError(f"no stored submit parameters for run {run_id}")
         config = RunConfig(
             max_iterations=stored.get("max_iterations", 3),
+            max_tokens=stored.get("max_tokens", 0),
             command_timeout=stored.get("command_timeout", 120.0),
             allow_push=stored.get("allow_push", False),
             model=stored.get("model"),
@@ -91,10 +92,14 @@ class Executor:
 
     def _run(self, run_id: str, task: str, workspace_dir: str, config: RunConfig,
                roles: Roles | None, pipeline: PipelineConfig | None,
-               cancel: threading.Event, pipeline_source: str = "") -> None:
+               cancel: threading.Event, pipeline_source: str = "",
+               env_snapshot: dict | None = None) -> None:
+        from .dotenv import scoped_env
+
         try:
-            result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id,
-                              pipeline=pipeline, cancel=cancel, pipeline_source=pipeline_source)
+            with scoped_env(env_snapshot or {}):
+                result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id,
+                                  pipeline=pipeline, cancel=cancel, pipeline_source=pipeline_source)
             self.store.save_result(result)
         except Exception as exc:  # never let the thread die silently
             self.store.append_event(run_id, "failed", {"error": str(exc)[:300]})

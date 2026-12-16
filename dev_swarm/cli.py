@@ -343,9 +343,12 @@ def _cmd_history(args) -> int:
             detail = payload.get("phase") or payload.get("step") or payload.get("error", "")[:80]
             model = payload.get("model")
             dur = payload.get("duration_ms")
+            tok = (f" {payload['tokens_in']}/{payload['tokens_out']}tok"
+                   if payload.get("tokens_in") is not None else "")
             extra = "".join([
                 f" model={model}" if model else "",
                 f" {dur}ms" if dur is not None else "",
+                tok,
             ])
             print(f"  {ev['ts'][:19]:19} {ev['kind']:8} {detail}{extra}")
         return 0
@@ -485,6 +488,9 @@ def _cmd_stats(args) -> int:
     if durs:
         print(f"avg duration: {sum(durs) / len(durs):.0f}s over {len(durs)} finished runs")
     fails: Counter = Counter()
+    tok_in = tok_out = 0
+    tok_by_model: Counter[str] = Counter()
+    tok_by_ws: Counter[str] = Counter()
     for r in rows:
         for ev in store.all_events(r["run_id"]):
             try:
@@ -493,8 +499,20 @@ def _cmd_stats(args) -> int:
                 continue
             if ev["kind"] == "step" and not p.get("ok", True):
                 fails[p.get("step", "?")] += 1
+            if ev["kind"] == "step" and p.get("tokens_in") is not None:
+                ti, to = int(p["tokens_in"]), int(p.get("tokens_out") or 0)
+                tok_in += ti
+                tok_out += to
+                tok_by_model[p.get("model") or "unknown"] += ti + to
+                tok_by_ws[r["workspace_dir"]] += ti + to
     if fails:
         print("top failing steps: " + ", ".join(f"{s}×{n}" for s, n in fails.most_common(5)))
+    if tok_in or tok_out:
+        print(f"tokens: in={tok_in} out={tok_out}")
+        print("tokens by model: " + ", ".join(f"{m}={n}" for m, n in tok_by_model.most_common(5)))
+        print("tokens by workspace:")
+        for ws, n in tok_by_ws.most_common(10):
+            print(f"  {n:8}  {ws}")
     by_ws: Counter = Counter(r["workspace_dir"] for r in rows)
     print("by workspace:")
     for ws, n in by_ws.most_common(10):
