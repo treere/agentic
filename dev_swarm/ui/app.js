@@ -7,6 +7,7 @@ const state = {
   runId: null, tab: "overview", q: "", status: "ALL",
   events: {}, diffs: {}, source: null, poller: null, timeTimer: null,
   autoscroll: true, kindFilter: "ALL", theme: localStorage.getItem("swarm-theme") || "",
+  submitProject: null, project: null,
 };
 
 /* ---------- helpers ---------- */
@@ -77,9 +78,18 @@ applyTheme();
 
 /* ---------- routing ---------- */
 function route() {
+  const pm = location.hash.match(/^#\/projects\/([\w-]+)/);
+  const isProjects = location.hash.replace(/^#\/?$/, "#/") === "#/projects" || location.hash.startsWith("#/projects");
   const m = location.hash.match(/^#\/runs\/([\w-]+)/);
+  const navP = $("#navProjects"), navR = $("#navRuns");
+  if (navP) navP.classList.toggle("on", !!isProjects);
+  if (navR) navR.classList.toggle("on", !isProjects);
   stopFollow();
-  if (m) showRun(m[1], true);
+  stopRunsFeed();
+  state.project = null;
+  if (pm) showProject(pm[1]);
+  else if (isProjects) showProjects();
+  else if (m) showRun(m[1], true);
   else showRuns();
 }
 addEventListener("hashchange", route);
@@ -92,25 +102,48 @@ async function showRuns() {
       <input id="q" type="search" placeholder="Search task or id…" value="${esc(state.q)}">
       ${["ALL", "RUNNING", "DONE", "FAILED", "CANCELLED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}
     </div><div id="runsBody"><p class="muted">Loading…</p></div>`;
-  $("#q").oninput = (e) => { state.q = e.target.value; renderRuns(); };
+  $("#q").oninput = (e) => { state.q = e.target.value; paintRuns(); };
   view.querySelectorAll(".chip").forEach((c) => (c.onclick = () => { state.status = c.dataset.st; showRuns(); }));
-  clearInterval(state.poller);
-  state.poller = setInterval(() => { if (!document.hidden) renderRuns(); }, 5000);
-  await renderRuns();
+  stopFollow();
+  await renderRuns();   // fast first paint
+  startRunsFeed();      // then one quiet stream instead of polling
 }
 
-let runsCache = [];
-async function renderRuns() {
+let runsCache = [], runsVersion = -1, runsES = null, listFallback = null;
+function stopRunsFeed() {
+  if (runsES) { runsES.close(); runsES = null; }
+  if (listFallback) { clearInterval(listFallback); listFallback = null; }
+}
+function startRunsFeed(workspacePath) {
+  stopRunsFeed();
+  const feedUrl = workspacePath ? `/runs/events?workspace=${encodeURIComponent(workspacePath)}` : "/runs/events";
+  const fallback = () => { stopRunsFeed(); listFallback = setInterval(() => { if (!document.hidden) renderRuns(workspacePath); }, 5000); };
   try {
-    runsCache = await api("/runs");
+    runsES = new EventSource(feedUrl);
+    runsES.onmessage = (e) => {
+      try {
+        const m = JSON.parse(e.data);
+        if (m.version !== runsVersion) { runsVersion = m.version; runsCache = m.runs; paintRuns(); }
+        setConn(true);
+      } catch { /* keep waiting */ }
+    };
+    runsES.onerror = () => { if (runsES && runsES.readyState === 2) fallback(); };
+  } catch { fallback(); }
+}
+async function renderRuns(workspacePath) {
+  try {
+    runsCache = await api(workspacePath ? `/runs?workspace=${encodeURIComponent(workspacePath)}` : "/runs");
   } catch (e) { /* conn dot already red */ }
+  paintRuns();
+}
+function paintRuns() {
   const q = state.q.toLowerCase();
   const rows = runsCache
     .filter((r) => (state.status === "ALL" || r.outcome === state.status))
     .filter((r) => !q || r.task.toLowerCase().includes(q) || r.run_id.includes(q));
   const body = $("#runsBody");
   if (!body) return;
-  if (!rows.length) { body.innerHTML = `<div class="empty">No runs yet — hit <b>New run</b> to start one.</div>`; return; }
+  if (!rows.length) { body.innerHTML = state.project ? `<div class="empty">No runs in this project yet — hit <b>New task</b> to start one.</div>` : `<div class="empty">No runs yet — hit <b>New run</b> to start one.</div>`; return; }
   body.innerHTML = `<table class="runs"><thead><tr><th>run</th><th>task</th><th>outcome</th><th>phase</th><th>iters</th><th>age</th><th>took</th></tr></thead><tbody>` +
     rows.map((r) => `<tr data-run="${r.run_id}">
       <td class="mono">${r.run_id} <button class="copy" data-copy="${r.run_id}" title="copy run id">⧉</button></td>
@@ -124,6 +157,82 @@ async function renderRuns() {
     location.hash = `#/runs/${tr.dataset.run}`;
   }));
   body.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); copyText(b.dataset.copy, b); }));
+}
+
+/* ---------- projects views ---------- */
+let projectsCache = [];
+async function fetchProjects(force) {
+  if (!force && projectsCache.length) return projectsCache;
+  projectsCache = await api("/projects");
+  return projectsCache;
+}
+
+async function showProjects() {
+  state.runId = null;
+  const view = $("#view");
+  view.innerHTML = `<h2>Projects</h2><div id="projectsBody"><p class="muted">Loading…</p></div>`;
+  let projects = [];
+  try { projects = await fetchProjects(true); }
+  catch (e) { $("#projectsBody").innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
+  const body = $("#projectsBody");
+  if (!projects.length) {
+    body.innerHTML = `<div class="empty">No projects yet.<br>Start the service with <span class="mono">--allowed-root /path/to/repos</span> or submit a first run.</div>`;
+    return;
+  }
+  body.innerHTML = projects.map((p) => `
+    <div class="card proj" data-pid="${p.id}" role="link" tabindex="0">
+      <h2>${esc(p.name)} ${p.active ? `<span class="pill RUNNING">RUNNING</span>` : p.last_outcome ? `<span class="pill ${p.last_outcome}">${p.last_outcome}</span>` : `<span class="pill warn">no runs</span>`}${p.missing ? ` <span class="pill FAILED">missing</span>` : ""}</h2>
+      <dl class="kv">
+        <dt>path</dt><dd class="mono">${esc(p.path)} <button class="copy" data-copy="${esc(p.path)}" title="copy path">⧉</button></dd>
+        <dt>config</dt><dd>${p.has_config ? `<span class="mono">${esc(p.config_source)}</span>` : `<span class="muted">none — default pipeline</span>`}</dd>
+        <dt>runs</dt><dd>${p.runs}${p.last_at ? ` · last ${timeago(p.last_at)}` : ""}</dd>
+      </dl>
+    </div>`).join("");
+  body.querySelectorAll(".proj").forEach((c) => {
+    c.onclick = (e) => { if (e.target.closest("button")) return; location.hash = `#/projects/${c.dataset.pid}`; };
+  });
+  body.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); copyText(b.dataset.copy, b); }));
+}
+
+async function showProject(id) {
+  state.runId = null;
+  const view = $("#view");
+  let projects = [];
+  try { projects = await fetchProjects(true); }
+  catch (e) { view.innerHTML = `<p><a class="crumb" href="#/projects">← projects</a></p><p class="error">${esc(e.message)}</p>`; return; }
+  const proj = projects.find((p) => p.id === id);
+  if (!proj) {
+    view.innerHTML = `<p><a class="crumb" href="#/projects">← projects</a></p><div class="empty">Project not found (it may have moved, or discovery has not seen it yet).</div>`;
+    return;
+  }
+  state.project = proj;
+  view.innerHTML = `
+    <p><a class="crumb" href="#/projects">← projects</a></p>
+    <div class="card"><h2>${esc(proj.name)}
+      ${proj.active ? `<span class="pill RUNNING">RUNNING</span>` : proj.last_outcome ? `<span class="pill ${proj.last_outcome}">${proj.last_outcome}</span>` : ""}
+      ${proj.missing ? `<span class="pill FAILED">missing</span>` : ""}</h2>
+      <dl class="kv">
+        <dt>path</dt><dd class="mono">${esc(proj.path)} <button class="copy" id="copyProjPath" title="copy path">⧉</button></dd>
+        <dt>config</dt><dd class="mono">${esc(proj.config_source)}</dd>
+        <dt>runs</dt><dd>${proj.runs}${proj.last_at ? ` · last ${timeago(proj.last_at)}` : ""}</dd>
+      </dl>
+      <div class="actions"><button id="newTaskBtn" class="primary">New task</button></div>
+    </div>
+    <div class="toolbar">
+      <input id="q" type="search" placeholder="Search task or id…" value="${esc(state.q)}">
+      ${["ALL", "RUNNING", "DONE", "FAILED", "CANCELLED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}
+    </div><div id="runsBody"><p class="muted">Loading…</p></div>`;
+  $("#copyProjPath").onclick = (e) => copyText(proj.path, e.target);
+  $("#newTaskBtn").onclick = () => openSubmit(proj);
+  $("#q").oninput = (e) => { state.q = e.target.value; paintRuns(); };
+  view.querySelectorAll(".chip").forEach((c) => (c.onclick = () => {
+    state.status = c.dataset.st;
+    view.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c));
+    paintRuns();
+  }));
+  stopFollow();
+  await renderRuns(proj.path);
+  startRunsFeed(proj.path);
 }
 
 /* ---------- run detail ---------- */
@@ -151,14 +260,18 @@ async function showRun(runId, follow) {
   const term = ["DONE", "FAILED", "CANCELLED", "INTERRUPTED"].includes(r.outcome);
   const evs = state.events[runId] || [];
   const view = $("#view");
+  const projLink = r.project_id ? `<a class="crumb" href="#/projects/${r.project_id}">← project</a> · ` : "";
+  const wsCell = r.project_id
+    ? `<dd class="mono"><a href="#/projects/${r.project_id}">${esc(r.workspace_dir)}</a></dd>`
+    : `<dd class="mono">${esc(r.workspace_dir)}</dd>`;
   view.innerHTML = `
-    <p><a class="crumb" href="#/">← runs</a></p>
+    <p>${projLink}<a class="crumb" href="#/">← runs</a></p>
     <div class="card"><h2><span class="mono">${r.run_id}</span>
       <button class="copy" id="copyId" title="copy run id">⧉</button>
       <span class="pill ${r.outcome}">${r.outcome}</span></h2>
       <dl class="kv">
         <dt>task</dt><dd>${esc(r.task)}</dd>
-        <dt>workspace</dt><dd class="mono">${esc(r.workspace_dir)}</dd>
+        <dt>workspace</dt>${wsCell}
         <dt>pipeline</dt><dd class="mono">${esc(r.pipeline_source || "default")}</dd>
         <dt>age / took</dt><dd>${timeago(r.created_at)} / ${duration(r.created_at, r.finished_at)} (${r.iterations} iters)</dd>
         ${r.integration?.branch ? `<dt>branch</dt><dd class="mono">${esc(r.integration.branch)} @ ${esc((r.integration.commit || "").slice(0, 12))} pushed=${r.integration.pushed} <button class="copy" id="copyBranch">⧉</button></dd>` : ""}
@@ -192,7 +305,7 @@ async function showRun(runId, follow) {
   if (xb) xb.onclick = () => downloadExport(runId);
   view.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { state.tab = b.dataset.tab; renderTab(r); }));
   renderTab(r);
-  if (follow) followRun(runId);
+  if (follow) followRun(runId, !term);
 }
 
 function armOrFire(btn, fn) {
@@ -313,9 +426,12 @@ function paintEvents(runId) {
 function stopFollow() {
   if (state.source) { state.source.close(); state.source = null; }
   clearInterval(state.poller);
+  state.poller = null;
+  stopRunsFeed();
 }
-function followRun(runId) {
+function followRun(runId, live) {
   stopFollow();
+  if (!live) return;  // terminal run: render once, no stream, no polling
   if (!state.events[runId]) state.events[runId] = [];
   try {
     const es = new EventSource(`/runs/${runId}/events`);
@@ -328,24 +444,54 @@ function followRun(runId) {
       if (state.tab === "overview") paintSteps(runId);
     };
     KINDS.forEach((k) => es.addEventListener(k, (e) => push(k, e.data)));
-    es.addEventListener("done", () => { stopFollow(); route(); });
-    es.onerror = () => { if (es.readyState === 2) { stopFollow(); state.poller = setInterval(route, 4000); } };
+    es.addEventListener("done", () => { stopFollow(); if (state.runId === runId) showRun(runId, false); });
+    es.onerror = () => { if (es.readyState === 2) showRun(runId, false); };
   } catch {
-    state.poller = setInterval(() => { if (document.hidden) return; route(); }, 4000);
+    state.poller = setInterval(() => { if (!document.hidden && state.runId === runId) showRun(runId, false); }, 5000);
   }
-  state.poller = state.poller || setInterval(() => { if (!document.hidden && state.runId === runId) showRun(runId, false); }, 5000);
 }
 
 /* ---------- submit modal ---------- */
 const modal = $("#submitModal");
-$("#newRunBtn").onclick = () => { $("#submitErr").textContent = ""; modal.showModal(); $("#fTask").focus(); };
+function openSubmit(project) {
+  state.submitProject = project || null;
+  $("#submitErr").textContent = "";
+  const chip = $("#projectChip"), pick = $("#projectPickWrap"), dir = $("#fDir");
+  if (project) {
+    chip.hidden = false;
+    pick.hidden = true;
+    dir.disabled = true;
+    dir.value = project.path;
+    $("#projectChipName").textContent = project.name;
+    $("#projectChipPath").textContent = project.path;
+  } else {
+    chip.hidden = true;
+    pick.hidden = false;
+    dir.disabled = false;
+    populateProjectPicker();
+  }
+  modal.showModal();
+  $("#fTask").focus();
+}
+async function populateProjectPicker() {
+  const sel = $("#fProject");
+  if (!sel) return;
+  try {
+    const projects = await fetchProjects(true);
+    sel.innerHTML = `<option value="">Custom path…</option>` +
+      projects.map((p) => `<option value="${esc(p.path)}">${esc(p.name)} — ${esc(p.path)}</option>`).join("");
+    sel.onchange = () => { if (sel.value) $("#fDir").value = sel.value; };
+  } catch { /* picker stays custom-only */ }
+}
+$("#newRunBtn").onclick = () => openSubmit(null);
 $("#cancelSubmit").onclick = () => modal.close();
 $("#submitForm").onsubmit = async (e) => {
   e.preventDefault();
   const err = $("#submitErr");
   err.textContent = "";
   const body = {
-    task: $("#fTask").value, workspace_dir: $("#fDir").value,
+    task: $("#fTask").value,
+    workspace_dir: state.submitProject ? state.submitProject.path : $("#fDir").value,
     model: $("#fModel").value || null,
     max_iterations: parseInt($("#fIters").value || "3", 10),
     allow_push: $("#fPush").checked,

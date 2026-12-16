@@ -193,3 +193,54 @@ def test_ui_has_history_hooks(tmp_path: Path):
     assert "exportBtn" in js and "downloadExport" in js
     assert "stepsBox" in js and "paintSteps" in js
     assert "data-tab" in js
+
+
+def test_runs_feed_streams_snapshot_and_updates(git_repo: Path, tmp_path: Path):
+    import json as _json
+    import threading
+    import time as _time
+    import urllib.request
+
+    import uvicorn
+    from fastapi.testclient import TestClient
+
+    from dev_swarm.service import _runs_snapshot, _snapshot_hash, create_app
+
+    app = create_app(tmp_path / "feed.db")
+    # snapshot hash tracks store changes (the feed re-emits only on change)
+    before = _snapshot_hash(_runs_snapshot(app.state.store))
+    client = TestClient(app)
+    rid = client.post("/runs", json={"task": "t", "workspace_dir": str(git_repo)}).json()["run_id"]
+    assert _snapshot_hash(_runs_snapshot(app.state.store)) != before
+
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=18767, log_level="error"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    deadline = _time.time() + 20
+    while not server.started and _time.time() < deadline:
+        _time.sleep(0.1)
+    assert server.started
+    try:
+        # live stream over real HTTP: first frame arrives immediately
+        req = urllib.request.Request("http://127.0.0.1:18767/runs/events",
+                                     headers={"Accept": "text/event-stream"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            assert resp.status == 200
+            assert "text/event-stream" in resp.headers.get("Content-Type", "")
+            body = ""
+            for raw in resp:
+                body += raw.decode(errors="replace")
+                if "\n\n" in body:
+                    break
+        snap = _json.loads([ln for ln in body.splitlines() if ln.startswith("data:")][0][len("data:"):])
+        assert snap["version"] == 1
+        assert any(r["run_id"] == rid for r in snap["runs"])
+    finally:
+        server.should_exit = True
+        t.join(timeout=15)
+    # let the background run finish so threads don't leak into other tests
+    deadline = _time.time() + 60
+    while _time.time() < deadline:
+        if client.get(f"/runs/{rid}").json()["outcome"] != "RUNNING":
+            break
+        _time.sleep(0.5)

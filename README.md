@@ -86,18 +86,23 @@ HTTP endpoints (same contracts, JSON):
 | Method | Path | Result |
 |---|---|---|
 | `POST` | `/runs` | `202` + `run_id` (async); `422` bad workspace; `409` workspace busy |
-| `GET` | `/runs` | run summaries, newest first |
+| `GET` | `/runs` | run summaries, newest first (`?workspace=<abs-path>` scopes it) |
 | `GET` | `/runs/{id}` | full record (phases, verdicts, branch/commit) or `404` |
 | `GET` | `/runs/{id}/events` | SSE: replayed + live events, closes at outcome; `404` unknown |
 | `GET` | `/runs/{id}/diff` | branch diff (stat + patch, truncated) or `404`/`409` |
 | `DELETE` | `/runs/{id}` | cancel an active run (`202` winding down, `404`, `409`) |
+| `GET` | `/runs/events` | multiplexed live stream of the runs list (replaces list polling; `?workspace=` scopes it) |
+| `GET` | `/projects` | discovered projects (scan of allowed roots + history) with run summaries |
 | `GET` | `/` | dashboard + `/styles.css`, `/app.js` (no build, no dependencies) |
 
-The dashboard: top bar with live connection dot, runs view (search, status
-chips, relative times, durations), run detail with phase stepper and
+The dashboard: top bar with live connection dot and Projects/Runs tabs,
+projects view (cards sorted by last activity, zero-run repos included),
+per-project view (its runs only + New task scoped to it), runs view (search,
+status chips, relative times, durations), run detail with phase stepper and
 Overview/Events/Diff tabs (live tail with autoscroll and kind filter, copy
-buttons), submit modal, inline retry/cancel with toasts, dark/light toggle.
-Deep links work (`#/runs/<id>`).
+buttons), submit modal (project picker or locked project context), inline
+retry/cancel with toasts, dark/light toggle.
+Deep links work (`#/projects/<id>`, `#/runs/<id>`).
 
 Security notes: `serve` binds localhost by default and has **no auth** — exposing
 `--host 0.0.0.0` is explicitly opt-in and insecure. Same agent safety as the CLI
@@ -232,6 +237,35 @@ model = "openai-codex:gpt-5.6-luna"   # strong model only where it matters
 ```
 
 No model anywhere = heuristic fallback, as before.
+
+### Custom OpenAI-compatible endpoints + `.env`
+
+Any model starting with `custom:` (alias `openai-compat:`) is built on an
+endpoint you configure — e.g. a local gateway, LM Studio, Ollama, or any
+OpenAI-compatible API:
+
+```toml
+[[agents]]
+name = "coder"
+role = "coder"
+model = "custom:muse-spark-1.3-contributor"
+```
+
+```bash
+# .env (never commit it — keys travel with the project, real env always wins)
+DEV_SWARM_API_BASE=https://host:port/v1
+DEV_SWARM_API_KEY=your-key-here
+# OPENCODE_GO_API_BASE / OPENCODE_GO_API_KEY work as fallbacks
+# DEV_SWARM_API_WIRE=chat|responses   # default chat (auto: responses if base ends with /responses)
+# DEV_SWARM_API_SESSION=abc123        # sent as x-opencode-session when the gateway needs it
+```
+
+Resolution order for env files: `--env-file` (if passed to `run`/`serve`) >
+`<workspace>/.env` (auto-loaded per run, also by the service) > `./.env`.
+A missing base URL with a `custom:` model fails fast with a clear
+error instead of silently falling back. Technical note: custom endpoints run
+the text+JSON path (many gateways only accept `tool_choice: "auto"`, so no
+native tool calls — MCP servers are skipped with a warning).
 
 ## Project directory: `.devswarm/`
 

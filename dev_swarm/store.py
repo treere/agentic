@@ -106,7 +106,8 @@ class RunStore:
 
     def list_runs_filtered(self, outcome: str | None = None, workspace_like: str | None = None,
                            task_like: str | None = None, since: str | None = None,
-                           until: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+                           until: str | None = None, limit: int = 200,
+                           workspace_exact: str | None = None) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
         if outcome:
@@ -115,6 +116,9 @@ class RunStore:
         if workspace_like:
             clauses.append("workspace_dir LIKE ?")
             params.append(f"%{workspace_like}%")
+        if workspace_exact:
+            clauses.append("workspace_dir = ?")
+            params.append(workspace_exact)
         if task_like:
             clauses.append("task LIKE ?")
             params.append(f"%{task_like}%")
@@ -130,6 +134,11 @@ class RunStore:
                 f"SELECT * FROM runs {where} ORDER BY created_at DESC, rowid DESC LIMIT ?", (*params, limit)
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def distinct_workspaces(self) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT DISTINCT workspace_dir FROM runs WHERE workspace_dir != ''").fetchall()
+            return [r[0] for r in rows]
 
     def all_events(self, run_id: str) -> list[dict[str, Any]]:
         """All stored events for a run, in order (for export)."""
