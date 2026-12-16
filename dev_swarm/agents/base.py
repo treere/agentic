@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeVar
 
 from ..models import RunConfig
@@ -21,6 +22,7 @@ class AgentContext:
     run_id: str
     task: str
     agent_def: AgentDef | None = None
+    cancel: threading.Event | None = None
 
 
 def resolve_model(ctx: AgentContext) -> str | None:

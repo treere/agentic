@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -56,6 +57,7 @@ class StepOutcome:
     ok: bool
     feedback: str = ""
     fail_prefix: str = "step failed"
+    cancelled: bool = False
 
 
 @dataclass
@@ -177,7 +179,10 @@ def _run_agent_step(
 
 
 def _run_command_step(ctx: AgentContext, step: StepDef) -> StepOutcome:
-    res = tools_cmd.run_command(ctx.ws, step.argv, timeout=ctx.config.command_timeout)
+    res = tools_cmd.run_command(ctx.ws, step.argv, timeout=ctx.config.command_timeout,
+                                cancel=getattr(ctx, "cancel", None))
+    if res.cancelled:
+        return StepOutcome(ok=False, feedback="cancelled by operator", cancelled=True)
     if res.timed_out:
         return StepOutcome(ok=False, feedback=f"command timed out: {' '.join(step.argv)}",
                            fail_prefix=f"command step {step.name!r} failed")
@@ -217,6 +222,7 @@ def _check_done(result: RunResult, pipeline: PipelineConfig) -> str | None:
 def run_pipeline(
     task: str, workspace_dir: str, config: RunConfig, pipeline: PipelineConfig,
     run_id: str | None = None, roles: Roles | None = None,
+    cancel: threading.Event | None = None,
 ) -> RunResult:
     roles = roles or Roles()
     result = RunResult(task=task, workspace_dir=str(workspace_dir))
@@ -249,8 +255,10 @@ def run_pipeline(
             jumps_total = 0
             step_jumps: dict[str, int] = {}
             while idx < len(pipeline.steps):
+                if cancel is not None and cancel.is_set():
+                    return _cancelled(result, history)
                 step = pipeline.steps[idx]
-                ctx = AgentContext(ws=ws, config=config, run_id=result.run_id, task=task)
+                ctx = AgentContext(ws=ws, config=config, run_id=result.run_id, task=task, cancel=cancel)
                 go(_step_phase(step, pipeline))
                 if step.uses == "fail":
                     outcome = StepOutcome(ok=False, feedback=step.message or "aborted by pipeline",
@@ -268,6 +276,9 @@ def run_pipeline(
                     run_ctx.feedback = ""
                     idx += 1
                     continue
+                # cancellation cuts through retry/failure handling
+                if outcome.cancelled or (cancel is not None and cancel.is_set()):
+                    return _cancelled(result, history)
                 # failure: route or abort
                 run_ctx.feedback = outcome.feedback
                 budget = step.retry if step.retry is not None else config.max_iterations
@@ -298,10 +309,31 @@ def run_pipeline(
 def run_orchestration(
     task: str, workspace_dir: str, config: RunConfig, run_id: str | None = None,
     roles: Roles | None = None, pipeline: PipelineConfig | None = None,
+    cancel: threading.Event | None = None,
 ) -> RunResult:
     if pipeline is None:
         pipeline = load_pipeline(None)
-    return run_pipeline(task, workspace_dir, config, pipeline, run_id=run_id, roles=roles)
+    return run_pipeline(task, workspace_dir, config, pipeline, run_id=run_id, roles=roles, cancel=cancel)
+
+
+def _cancelled(result: RunResult, history: list[str]) -> RunResult:
+    result.outcome = "CANCELLED"
+    result.phase = Phase.CANCELLED
+    result.phase_history = [*history, Phase.CANCELLED.value]
+    note = "cancelled by operator"
+    try:
+        ws = Workspace(result.workspace_dir)
+        dirty = tools_git.status(ws)
+        branch = tools_git.current_branch(ws)
+        if dirty:
+            note += f" | uncommitted changes left on branch {branch!r}"
+        else:
+            note += f" | workspace clean on branch {branch!r}"
+    except Exception:
+        pass
+    result.error = note
+    event(result.run_id, "cancelled", error=note[:300])
+    return result
 
 
 def _fail(result: RunResult, history: list[str], error: str) -> RunResult:

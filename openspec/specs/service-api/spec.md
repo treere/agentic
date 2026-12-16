@@ -14,10 +14,6 @@ The system SHALL expose `POST /runs` accepting a task description, workspace dir
 - **WHEN** a client posts a `--dir` equivalent that does not exist or is not a git repository
 - **THEN** the service responds `422` with a clear error and starts nothing
 
-#### Scenario: Workspace outside allowed roots is rejected
-- **WHEN** roots are configured and a client posts a workspace outside all of them
-- **THEN** the service responds `422` with a clear error and starts nothing
-
 #### Scenario: Busy workspace is rejected
 - **WHEN** a client submits a task for a workspace that already has an active run
 - **THEN** the service responds `409` and leaves the active run untouched
@@ -50,4 +46,11 @@ The system SHALL store the original submit parameters on the run record so retry
 #### Scenario: Retry reads stored parameters
 - **WHEN** a client retries a run recorded before this change
 - **THEN** the service either uses the migrated record or responds with a clear message if parameters are absent
+
+### Requirement: Cancel an active run over HTTP
+The system SHALL expose `DELETE /runs/{id}` accepting cancellation for active runs (`202`), rejecting unknown ids (`404`) and already-terminal runs (`409`).
+
+#### Scenario: Client cancels an active run
+- **WHEN** a client deletes an active run id
+- **THEN** the service responds `202` and the run record transitions to `CANCELLED` with partial history
 

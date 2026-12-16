@@ -22,6 +22,10 @@ The system SHALL execute each task as a run that progresses through ordered phas
 - **WHEN** an operator provides a pipeline config file
 - **THEN** the orchestrator interprets its steps, per-step retries, and failure routing instead of the hardcoded phase sequence, while still recording phase history and outcome
 
+#### Scenario: Cancellation stops the run at the next safe point
+- **WHEN** cancellation is requested for an active run
+- **THEN** the orchestrator stops before the next step (or aborts the in-flight command), records `CANCELLED` with partial history, and releases the workspace lock
+
 ### Requirement: Enforce a definition of done
 The system SHALL mark a run complete only when a plan exists, code changes are applied, configured verification passes, the reviewer approves, and integration (commit on a task branch) succeeds.
 

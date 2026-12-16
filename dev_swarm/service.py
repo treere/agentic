@@ -140,6 +140,21 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
             raise HTTPException(404, f"unknown run id: {run_id}")
         return StreamingResponse(_event_stream(store, run_id), media_type="text/event-stream")
 
+    @app.delete("/runs/{run_id}", status_code=202)
+    def cancel_run(run_id: str) -> dict[str, Any]:
+        row = store.get_run(run_id)
+        if row is None:
+            raise HTTPException(404, f"unknown run id: {run_id}")
+        if row["outcome"] != "RUNNING":
+            raise HTTPException(409, f"run {run_id} already terminal ({row['outcome']})")
+        if executor.cancel(run_id):
+            return {"run_id": run_id, "status": "cancelling"}
+        # Stale RUNNING row with no live worker (e.g. after a restart): close it.
+        store.append_event(run_id, "cancelled", {"note": "no live worker; marked stale"})
+        store.update_run(run_id, {"outcome": "CANCELLED", "phase": "cancelled",
+                                  "error": "cancelled while not active (stale run)"})
+        return {"run_id": run_id, "status": "cancelled"}
+
     @app.get("/runs/{run_id}/diff")
     def run_diff(run_id: str) -> dict[str, Any]:
         from . import tools_git

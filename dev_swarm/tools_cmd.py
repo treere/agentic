@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import subprocess
+import threading
+import time
 
 from pydantic import BaseModel
 
@@ -17,26 +19,43 @@ class CommandResult(BaseModel):
     stdout: str
     stderr: str
     timed_out: bool = False
+    cancelled: bool = False
 
 
 def run_command(
-    ws: Workspace, argv: list[str], timeout: float = 120.0
+    ws: Workspace, argv: list[str], timeout: float = 120.0,
+    cancel: threading.Event | None = None,
 ) -> CommandResult:
     with span("tool.run_command", argv=" ".join(argv), timeout=timeout):
+        if cancel is not None and cancel.is_set():
+            return CommandResult(exit_code=-1, stdout="", stderr="", cancelled=True)
         try:
-            proc = subprocess.run(
-                argv,
-                cwd=str(ws.root),
-                capture_output=True,
-                text=True,
-                timeout=timeout,
+            proc = subprocess.Popen(
+                argv, cwd=str(ws.root),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
-            return CommandResult(
-                exit_code=proc.returncode,
-                stdout=(proc.stdout or "")[-OUTPUT_LIMIT:],
-                stderr=(proc.stderr or "")[-OUTPUT_LIMIT:],
-            )
-        except subprocess.TimeoutExpired as exc:
-            out = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            err = (exc.stderr or b"").decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            return CommandResult(exit_code=124, stdout=out[-OUTPUT_LIMIT:], stderr=err[-OUTPUT_LIMIT:], timed_out=True)
+        except OSError as exc:
+            return CommandResult(exit_code=127, stdout="", stderr=str(exc)[:2000])
+        deadline = time.monotonic() + timeout
+        while True:
+            if cancel is not None and cancel.is_set():
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+                return CommandResult(exit_code=-1, stdout="", stderr="", cancelled=True)
+            try:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    proc.kill()
+                    out, err = proc.communicate()
+                    return CommandResult(exit_code=124, stdout=(out or "")[-OUTPUT_LIMIT:],
+                                         stderr=(err or "")[-OUTPUT_LIMIT:], timed_out=True)
+                proc.wait(timeout=min(0.2, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        out, err = proc.communicate()
+        return CommandResult(exit_code=proc.returncode,
+                             stdout=(out or "")[-OUTPUT_LIMIT:], stderr=(err or "")[-OUTPUT_LIMIT:])

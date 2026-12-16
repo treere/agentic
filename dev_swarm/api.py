@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,11 +16,11 @@ from .config import PipelineConfig
 def run_task(
     task: str, workspace_dir: str, config: RunConfig | None = None,
     roles: Roles | None = None, run_id: str | None = None,
-    pipeline: PipelineConfig | None = None,
+    pipeline: PipelineConfig | None = None, cancel: threading.Event | None = None,
 ) -> RunResult:
     config = config or RunConfig()
     result = run_orchestration(task, workspace_dir, config, run_id=run_id or uuid4().hex[:12],
-                               roles=roles, pipeline=pipeline)
+                               roles=roles, pipeline=pipeline, cancel=cancel)
     event(result.run_id, "result", outcome=result.outcome)
     _persist(result, config.store_dir)
     return result

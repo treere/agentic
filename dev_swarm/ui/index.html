@@ -9,7 +9,7 @@
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #ddd; font-size: .9rem; }
   tr[data-run]:hover { background: #f5f5f5; cursor: pointer; }
-  .DONE { color: green; } .FAILED, .INTERRUPTED { color: crimson; } .RUNNING { color: #a60; }
+  .DONE { color: green; } .FAILED, .INTERRUPTED, .CANCELLED { color: crimson; } .RUNNING { color: #a60; }
   #detail { margin-top: 2rem; border-top: 2px solid #333; padding-top: 1rem; }
   pre { background: #f6f6f6; padding: .6rem; overflow: auto; font-size: .8rem; }
   .mono { font-family: monospace; }
@@ -67,7 +67,8 @@ async function show(runId, follow = true) {
     ${r.error ? `<p><b>error:</b> ${esc(r.error.slice(0,300))}</p>` : ''}
     ${r.warnings && r.warnings.length ? `<p><b>warnings:</b> ${r.warnings.map(esc).join('<br>')}</p>` : ''}
     <pre id="events"></pre>
-    ${['DONE', 'FAILED', 'INTERRUPTED'].includes(r.outcome) ? `<p><button onclick="retry('${r.run_id}')">Retry with same parameters</button></p>` : ''}
+    ${['DONE', 'FAILED', 'INTERRUPTED', 'CANCELLED'].includes(r.outcome) ? `<p><button onclick="retry('${r.run_id}')">Retry with same parameters</button></p>` : ''}
+    ${(r.outcome === 'RUNNING' || r.active) ? `<p><button onclick="cancelRun('${r.run_id}')">Cancel run</button></p>` : ''}
     ${r.integration && r.integration.branch ? `<p><button onclick="loadDiff('${r.run_id}')">Show diff</button></p><div id="diffBox"></div>` : ''}`;
   if (follow) followRun(runId);
 }
@@ -99,6 +100,13 @@ async function retry(runId) {
   const res = await fetch(`/runs/${runId}/retry`, {method: 'POST'});
   if (!res.ok) { alert('retry failed: ' + (await res.text()).slice(0, 200)); return; }
   show((await res.json()).run_id, true);
+}
+
+async function cancelRun(runId) {
+  if (!confirm(`Cancel run ${runId}?`)) return;
+  const res = await fetch(`/runs/${runId}`, {method: 'DELETE'});
+  if (!res.ok) { alert('cancel failed: ' + (await res.text()).slice(0, 200)); return; }
+  show(runId, true);  // follow wind-down through the existing SSE stream
 }
 
 async function loadDiff(runId) {

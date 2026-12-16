@@ -18,6 +18,7 @@ class Phase(str, Enum):
     INTEGRATE = "integrate"
     DONE = "done"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class TaskInput(BaseModel):
@@ -73,7 +74,7 @@ class IntegrationResult(BaseModel):
 
 class RunResult(BaseModel):
     run_id: str = Field(default_factory=lambda: uuid4().hex[:12])
-    outcome: Literal["DONE", "FAILED"] = "FAILED"
+    outcome: Literal["DONE", "FAILED", "CANCELLED"] = "FAILED"
     phase: Phase = Phase.FAILED
     iterations: int = 0
     task: str = ""

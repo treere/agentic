@@ -87,6 +87,14 @@ to the live run detail. Finished runs show **Retry with same parameters**
 (resubmits the exact stored request) and **Show diff** (branch diff vs base,
 truncated over ~100KB).
 
+Active runs show a **Cancel run** button (`DELETE /runs/{id}`): cancellation is
+cooperative — the run stops at the next safe point (a long verify command is
+aborted promptly, an in-flight model call finishes first) and is recorded as
+`CANCELLED` with partial history. The task branch and any uncommitted changes
+are left as-is and reported in the record; the workspace lock is released so a
+corrected retry can start immediately. P1 (submit/retry/diff) came first
+deliberately — cancel needed the execution core, not just the UI.
+
 ## Pipeline configuration
 
 `run` and `serve` accept `--config pipeline.toml` to reshape the team and the

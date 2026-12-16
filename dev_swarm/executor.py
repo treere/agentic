@@ -21,6 +21,7 @@ class Executor:
         self.store = store
         self.pipeline = pipeline
         self._pool = ThreadPoolExecutor(max_workers=pool_size, thread_name_prefix="swarm")
+        self._tokens: dict[str, threading.Event] = {}
         self._active: dict[str, str] = {}  # resolved workspace root -> run_id
         self._futures: dict[str, Future] = {}
         self._lock = threading.Lock()
@@ -35,18 +36,29 @@ class Executor:
             raise ValueError(f"not a git repository: {ws.root}")
         key = str(ws.root)
         run_id = uuid4().hex[:12]
+        token = threading.Event()
         with self._lock:
             if key in self._active:
                 raise WorkspaceBusyError(f"workspace busy: {key}")
             self._active[key] = run_id
+            self._tokens[run_id] = token
             self.store.create_run(run_id, task, key)
             if request is not None:
                 self.store.save_request(run_id, request)
             fut = self._pool.submit(self._run, run_id, task, key, config or RunConfig(), roles,
-                                        pipeline or self.pipeline)
+                                        pipeline or self.pipeline, token)
             self._futures[run_id] = fut
         event(run_id, "submitted", workspace=key)
         return run_id
+
+    def cancel(self, run_id: str) -> bool:
+        """Signal cancellation. True if a live run was holding the token."""
+        with self._lock:
+            token = self._tokens.get(run_id)
+        if token is None:
+            return False
+        token.set()
+        return True
 
     def resubmit(self, run_id: str) -> str:
         """Start a new run with the exact parameters stored for *run_id*."""
@@ -64,9 +76,11 @@ class Executor:
         return self.submit(stored["task"], stored["workspace_dir"], config, request=stored)
 
     def _run(self, run_id: str, task: str, workspace_dir: str, config: RunConfig,
-               roles: Roles | None, pipeline: PipelineConfig | None) -> None:
+               roles: Roles | None, pipeline: PipelineConfig | None,
+               cancel: threading.Event) -> None:
         try:
-            result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id, pipeline=pipeline)
+            result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id,
+                              pipeline=pipeline, cancel=cancel)
             self.store.save_result(result)
         except Exception as exc:  # never let the thread die silently
             self.store.append_event(run_id, "failed", {"error": str(exc)[:300]})
@@ -75,6 +89,7 @@ class Executor:
             with self._lock:
                 self._active.pop(workspace_dir, None)
                 self._futures.pop(run_id, None)
+                self._tokens.pop(run_id, None)
 
     def is_active(self, run_id: str) -> bool:
         with self._lock:
