@@ -492,7 +492,6 @@ $("#submitForm").onsubmit = async (e) => {
   const body = {
     task: $("#fTask").value,
     workspace_dir: state.submitProject ? state.submitProject.path : $("#fDir").value,
-    model: $("#fModel").value || null,
     max_iterations: parseInt($("#fIters").value || "3", 10),
     allow_push: $("#fPush").checked,
   };

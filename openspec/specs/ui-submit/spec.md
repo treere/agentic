@@ -4,7 +4,7 @@
 TBD - created by archiving change ui-submit-and-diff. Update Purpose after archive.
 ## Requirements
 ### Requirement: Submit runs from the dashboard
-The system SHALL provide a submit modal (task, workspace directory or project context, model, max-iterations, push flag) with inline validation that posts to `POST /runs` and navigates to the live run detail on success. Opened from a project, the workspace is prefilled and locked to that project; opened globally, it offers a picker of known projects plus a custom path.
+The system SHALL provide a submit modal (task, workspace directory or project context, max-iterations, push flag) with inline validation that posts to `POST /runs` and navigates to the live run detail on success. Opened from a project, the workspace is prefilled and locked to that project; opened globally, it offers a picker of known projects plus a custom path. Model selection is not offered here: models are configured per agent/step in the project pipeline.
 
 #### Scenario: User submits from the browser
 - **WHEN** a user fills the form with a workspace inside the allowed roots and submits

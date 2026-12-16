@@ -118,6 +118,7 @@ def test_ui_project_hooks(tmp_path: Path):
     client = TestClient(create_app(tmp_path / "p5.db"))
     html = client.get("/").text
     assert 'id="navProjects"' in html and 'id="fProject"' in html and 'id="projectChip"' in html
+    assert 'id="fModel"' not in html  # model override removed: it lives in pipeline config
     js = client.get("/app.js").text
     assert "showProjects" in js and "showProject" in js
     assert "newTaskBtn" in js and "openSubmit" in js
