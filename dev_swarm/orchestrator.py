@@ -67,6 +67,7 @@ class _RunContext:
     report: TestReport | None = None
     verdict: ReviewVerdict | None = None
     feedback: str = ""
+    verified: bool = False  # set by any passing verifying step (tester or verify=true command)
 
 
 def _lock(ws: Workspace) -> None:
@@ -148,6 +149,7 @@ def _run_agent_step(
         run_ctx.report = report
         result.test_report = report
         if report.passed:
+            run_ctx.verified = True
             return StepOutcome(ok=True)
         return StepOutcome(ok=False, feedback=report.error or report.output_tail[-500:] or "tests failed",
                            fail_prefix=prefix)
@@ -178,7 +180,7 @@ def _run_agent_step(
     return StepOutcome(ok=False, feedback=f"unknown role {role!r}", fail_prefix=prefix)
 
 
-def _run_command_step(ctx: AgentContext, step: StepDef) -> StepOutcome:
+def _run_command_step(ctx: AgentContext, step: StepDef, run_ctx: _RunContext) -> StepOutcome:
     res = tools_cmd.run_command(ctx.ws, step.argv, timeout=ctx.config.command_timeout,
                                 cancel=getattr(ctx, "cancel", None))
     if res.cancelled:
@@ -190,6 +192,8 @@ def _run_command_step(ctx: AgentContext, step: StepDef) -> StepOutcome:
         tail = (res.stderr or res.stdout)[-1000:]
         return StepOutcome(ok=False, feedback=f"exit {res.exit_code}: {tail}",
                            fail_prefix=f"command step {step.name!r} failed")
+    if step.verify:
+        run_ctx.verified = True
     return StepOutcome(ok=True)
 
 
@@ -202,13 +206,13 @@ def _step_phase(step: StepDef, pipeline: PipelineConfig) -> str:
     return "command" if step.uses == "command" else "failed"
 
 
-def _check_done(result: RunResult, pipeline: PipelineConfig) -> str | None:
+def _check_done(result: RunResult, pipeline: PipelineConfig, run_ctx: _RunContext) -> str | None:
     """Return an unmet-criteria message, or None when the run may complete."""
     dw = pipeline.done_when
     unmet = []
     if dw.plan and result.plan is None:
         unmet.append("plan")
-    if dw.tests_passed and not (result.test_report and result.test_report.passed):
+    if dw.tests_passed and not (run_ctx.verified or (result.test_report and result.test_report.passed)):
         unmet.append("tests_passed")
     if dw.approved and not (result.review and result.review.approved):
         unmet.append("approved")
@@ -258,13 +262,14 @@ def run_pipeline(
                 if cancel is not None and cancel.is_set():
                     return _cancelled(result, history)
                 step = pipeline.steps[idx]
-                ctx = AgentContext(ws=ws, config=config, run_id=result.run_id, task=task, cancel=cancel)
+                ctx = AgentContext(ws=ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
+                                   step=step)
                 go(_step_phase(step, pipeline))
                 if step.uses == "fail":
                     outcome = StepOutcome(ok=False, feedback=step.message or "aborted by pipeline",
                                           fail_prefix=f"step {step.name!r} failed")
                 elif step.uses == "command":
-                    outcome = _run_command_step(ctx, step)
+                    outcome = _run_command_step(ctx, step, run_ctx)
                 else:
                     agent_name = step.agent_name() or ""
                     try:
@@ -293,7 +298,7 @@ def run_pipeline(
                     return _fail(result, history, f"step {step.name!r} retries from unknown step {target!r}")
                 event(result.run_id, "retry", step=step.name, target=target, feedback=outcome.feedback[:200])
                 idx = by_name[target]
-            if (unmet := _check_done(result, pipeline)) is not None:
+            if (unmet := _check_done(result, pipeline, run_ctx)) is not None:
                 return _fail(result, history, unmet)
             result.outcome = "DONE"
             result.phase = Phase.DONE

@@ -4,7 +4,7 @@
 TBD - created by archiving change ui-submit-and-diff. Update Purpose after archive.
 ## Requirements
 ### Requirement: Submit runs from the dashboard
-The system SHALL provide a submit view (task, workspace directory, verify commands, model, max-iterations, push flag) that posts to `POST /runs` and navigates to the live run detail on success.
+The system SHALL provide a submit view (task, workspace directory, model, max-iterations, push flag) that posts to `POST /runs` and navigates to the live run detail on success.
 
 #### Scenario: User submits from the browser
 - **WHEN** a user fills the form with a workspace inside the allowed roots and submits

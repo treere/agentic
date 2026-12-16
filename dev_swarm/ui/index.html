@@ -22,7 +22,6 @@
   <form id="submitForm">
     <p><input id="fTask" size="60" placeholder="Task description" required>
     <input id="fDir" size="40" placeholder="/path/to/repo" required></p>
-    <p><textarea id="fVerify" rows="2" cols="60" placeholder="verify commands, one per line (e.g. pytest -q)"></textarea></p>
     <p><input id="fModel" size="30" placeholder="model (optional)">
     <input id="fIters" type="number" value="3" min="0" max="10" style="width:4em" title="max iterations">
     <label><input id="fPush" type="checkbox"> push</label>
@@ -126,7 +125,6 @@ document.getElementById('submitForm').onsubmit = async (e) => {
   const body = {
     task: document.getElementById('fTask').value,
     workspace_dir: document.getElementById('fDir').value,
-    verify_commands: document.getElementById('fVerify').value.split('\n').map(s => s.trim()).filter(Boolean),
     model: document.getElementById('fModel').value || null,
     max_iterations: parseInt(document.getElementById('fIters').value || '3', 10),
     allow_push: document.getElementById('fPush').checked,

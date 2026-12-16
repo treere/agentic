@@ -66,8 +66,6 @@ class Executor:
         if stored is None:
             raise ValueError(f"no stored submit parameters for run {run_id}")
         config = RunConfig(
-            verify_commands=[c.split() if isinstance(c, str) else c
-                             for c in stored.get("verify_commands", [])],
             max_iterations=stored.get("max_iterations", 3),
             command_timeout=stored.get("command_timeout", 120.0),
             allow_push=stored.get("allow_push", False),

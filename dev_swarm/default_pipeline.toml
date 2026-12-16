@@ -52,6 +52,8 @@ retry_from = "implement"
 name = "test"
 uses = "agent.tester"
 phase = "test"
+# Verification is declared here, in the pipeline: add e.g. argv = ["pytest", "-q"].
+# A tester step without argv reports incomplete and the run cannot go DONE.
 on_fail = "retry_step"
 retry_from = "implement"
 

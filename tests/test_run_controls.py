@@ -14,6 +14,7 @@ from dev_swarm.config import load_pipeline
 from dev_swarm.models import RunConfig
 from dev_swarm.orchestrator import run_pipeline
 from dev_swarm.service import create_app
+from tests.helpers import verify_pipeline_path
 
 
 @pytest.fixture
@@ -68,14 +69,23 @@ def test_cancel_during_long_command(git_repo: Path, tmp_path: Path):
     assert True
 
 
-def test_cancel_marks_record_and_releases_lock(git_repo: Path, tmp_path: Path):
-    client = TestClient(create_app(tmp_path / "c.db"))
-    run_id = client.post("/runs", json={"task": "slow", "workspace_dir": str(git_repo),
-                                        "verify_commands": ["sleep 20"]}).json()["run_id"]
-    # wait until active, then cancel
-    deadline = time.time() + 15
-    while client.get(f"/runs/{run_id}").json()["phase"] == "plan" and time.time() < deadline:
+def wait_active(client: TestClient, run_id: str, timeout: float = 15.0) -> dict:
+    """Wait until the run is live in the executor (polls the active flag, not the DB phase)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        rec = client.get(f"/runs/{run_id}").json()
+        if rec.get("active") and rec["outcome"] == "RUNNING":
+            return rec
         time.sleep(0.2)
+    raise AssertionError(f"run {run_id} never became active")
+
+
+def test_cancel_marks_record_and_releases_lock(git_repo: Path, tmp_path: Path):
+    client = TestClient(create_app(tmp_path / "c.db",
+                                   config_path=verify_pipeline_path(tmp_path, "sleep", "8")))
+    run_id = client.post("/runs", json={"task": "slow", "workspace_dir": str(git_repo)}).json()["run_id"]
+    wait_active(client, run_id)
+    time.sleep(1)  # let it enter the command step
     r = client.delete(f"/runs/{run_id}")
     assert r.status_code == 202, r.text
     deadline = time.time() + 30
@@ -89,8 +99,7 @@ def test_cancel_marks_record_and_releases_lock(git_repo: Path, tmp_path: Path):
     assert "cancelled by operator" in rec["error"]
     assert rec["phase_history"][-1] == "cancelled"
     # lock released: resubmit on the same workspace works
-    again = client.post("/runs", json={"task": "after cancel", "workspace_dir": str(git_repo),
-                                       "verify_commands": ["true"]})
+    again = client.post("/runs", json={"task": "after cancel", "workspace_dir": str(git_repo)})
     assert again.status_code == 202, again.text
     deadline = time.time() + 60
     while time.time() < deadline:
@@ -102,10 +111,10 @@ def test_cancel_marks_record_and_releases_lock(git_repo: Path, tmp_path: Path):
 
 
 def test_cancel_terminal_and_unknown(tmp_path: Path, git_repo: Path):
-    client = TestClient(create_app(tmp_path / "c2.db"))
+    client = TestClient(create_app(tmp_path / "c2.db",
+                                   config_path=verify_pipeline_path(tmp_path, "true")))
     assert client.delete("/runs/nope").status_code == 404
-    run_id = client.post("/runs", json={"task": "quick", "workspace_dir": str(git_repo),
-                                        "verify_commands": ["true"]}).json()["run_id"]
+    run_id = client.post("/runs", json={"task": "quick", "workspace_dir": str(git_repo)}).json()["run_id"]
     deadline = time.time() + 60
     while time.time() < deadline:
         if client.get(f"/runs/{run_id}").json()["outcome"] == "DONE":
@@ -128,12 +137,11 @@ def test_preset_cancel_stops_before_first_step(git_repo: Path, tmp_path: Path):
 
 
 def test_cancelled_visible_in_list(git_repo: Path, tmp_path: Path):
-    client = TestClient(create_app(tmp_path / "c3.db"))
-    run_id = client.post("/runs", json={"task": "slow2", "workspace_dir": str(git_repo),
-                                        "verify_commands": ["sleep 20"]}).json()["run_id"]
-    deadline = time.time() + 15
-    while client.get(f"/runs/{run_id}").json()["phase"] == "plan" and time.time() < deadline:
-        time.sleep(0.2)
+    client = TestClient(create_app(tmp_path / "c3.db",
+                                   config_path=verify_pipeline_path(tmp_path, "sleep", "8")))
+    run_id = client.post("/runs", json={"task": "slow2", "workspace_dir": str(git_repo)}).json()["run_id"]
+    wait_active(client, run_id)
+    time.sleep(1)  # let it enter the command step
     assert client.delete(f"/runs/{run_id}").status_code == 202
     deadline = time.time() + 30
     while time.time() < deadline:

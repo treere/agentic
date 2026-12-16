@@ -14,6 +14,15 @@ from dev_swarm import store as store_mod
 from dev_swarm.cli import main as cli_main
 from dev_swarm.service import create_app
 from dev_swarm.store import RunStore
+from tests.helpers import default_pipeline_with_verify
+
+
+def make_client(tmp_path: Path, *verify_argv: str, db: str = "test.db") -> TestClient:
+    """App with full default flow + TOML-declared verification when argv given."""
+    if verify_argv:
+        return TestClient(create_app(tmp_path / db,
+                                     config_path=default_pipeline_with_verify(tmp_path, *verify_argv)))
+    return TestClient(create_app(tmp_path / db))
 
 
 @pytest.fixture
@@ -29,8 +38,12 @@ def git_repo(tmp_path: Path) -> Path:
     return d
 
 
-def make_client(tmp_path: Path) -> TestClient:
-    return TestClient(create_app(tmp_path / "test.db"))
+def make_client(tmp_path: Path, *verify_argv: str, db: str = "test.db") -> TestClient:
+    """App with TOML-declared verification when argv given, bare default otherwise."""
+    if verify_argv:
+        return TestClient(create_app(tmp_path / db,
+                                     config_path=default_pipeline_with_verify(tmp_path, *verify_argv)))
+    return TestClient(create_app(tmp_path / db))
 
 
 def wait_outcome(client: TestClient, run_id: str, timeout: float = 60.0) -> dict:
@@ -44,9 +57,8 @@ def wait_outcome(client: TestClient, run_id: str, timeout: float = 60.0) -> dict
 
 
 def test_submit_runs_async_and_completes(git_repo: Path, tmp_path: Path):
-    client = make_client(tmp_path)
-    r = client.post("/runs", json={"task": "svc note", "workspace_dir": str(git_repo),
-                                   "verify_commands": ["true"]})
+    client = make_client(tmp_path, "true")
+    r = client.post("/runs", json={"task": "svc note", "workspace_dir": str(git_repo)})
     assert r.status_code == 202, r.text
     run_id = r.json()["run_id"]
     first = client.get(f"/runs/{run_id}").json()
@@ -67,9 +79,8 @@ def test_submit_rejects_bad_workspace(tmp_path: Path):
 
 
 def test_submit_conflict_on_busy_workspace(git_repo: Path, tmp_path: Path):
-    client = make_client(tmp_path)
-    r1 = client.post("/runs", json={"task": "slow", "workspace_dir": str(git_repo),
-                                    "verify_commands": ["sleep 8"]})
+    client = make_client(tmp_path, "sleep", "8")
+    r1 = client.post("/runs", json={"task": "slow", "workspace_dir": str(git_repo)})
     assert r1.status_code == 202
     run1 = r1.json()["run_id"]
     try:
@@ -86,9 +97,8 @@ def test_unknown_run_404(tmp_path: Path):
 
 
 def test_sse_replays_and_closes(git_repo: Path, tmp_path: Path):
-    client = make_client(tmp_path)
-    run_id = client.post("/runs", json={"task": "sse", "workspace_dir": str(git_repo),
-                                        "verify_commands": ["true"]}).json()["run_id"]
+    client = make_client(tmp_path, "true")
+    run_id = client.post("/runs", json={"task": "sse", "workspace_dir": str(git_repo)}).json()["run_id"]
     wait_outcome(client, run_id)
     with client.stream("GET", f"/runs/{run_id}/events") as resp:
         assert resp.status_code == 200
@@ -110,12 +120,10 @@ def test_store_tail_cap(tmp_path: Path):
 
 
 def test_runs_list_newest_first(git_repo: Path, tmp_path: Path):
-    client = make_client(tmp_path)
-    first = client.post("/runs", json={"task": "t0", "workspace_dir": str(git_repo),
-                                       "verify_commands": ["true"]}).json()["run_id"]
+    client = make_client(tmp_path, "true")
+    first = client.post("/runs", json={"task": "t0", "workspace_dir": str(git_repo)}).json()["run_id"]
     wait_outcome(client, first)
-    second = client.post("/runs", json={"task": "t1", "workspace_dir": str(git_repo),
-                                        "verify_commands": ["true"]}).json()["run_id"]
+    second = client.post("/runs", json={"task": "t1", "workspace_dir": str(git_repo)}).json()["run_id"]
     wait_outcome(client, second)
     listed = [r["run_id"] for r in client.get("/runs").json()]
     assert listed[0] == second and listed[1] == first
@@ -131,7 +139,7 @@ def test_ui_serves_dashboard(tmp_path: Path):
 def test_cli_submit_and_watch_e2e(git_repo: Path, tmp_path: Path):
     import uvicorn
 
-    app = create_app(tmp_path / "e2e.db")
+    app = create_app(tmp_path / "e2e.db", config_path=default_pipeline_with_verify(tmp_path, "true"))
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=18765, log_level="error"))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
@@ -141,8 +149,7 @@ def test_cli_submit_and_watch_e2e(git_repo: Path, tmp_path: Path):
     assert server.started
     try:
         assert cli_main(["submit", "--task", "e2e note", "--dir", str(git_repo),
-                         "--server", "http://127.0.0.1:18765",
-                         "--verify-cmd", "true"]) == 0
+                         "--server", "http://127.0.0.1:18765"]) == 0
         import json as _json
         import urllib.request
         with urllib.request.urlopen("http://127.0.0.1:18765/runs", timeout=10) as resp:

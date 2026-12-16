@@ -42,5 +42,4 @@ def make_plan(ctx: AgentContext) -> Plan:
             summary=ctx.task.strip(),
             steps=["Understand the request", "Implement the change", "Verify and review"],
             files_to_touch=[],
-            verify_plan=[" ".join(c) for c in ctx.config.verify_commands],
         )

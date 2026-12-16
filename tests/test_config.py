@@ -54,8 +54,9 @@ def test_default_config_matches_builtin_flow():
 
 
 def test_default_pipeline_end_to_end(git_repo: Path):
-    res = run_task("cfg parity", str(git_repo), RunConfig(verify_commands=[["true"]]),
-                   pipeline=load_pipeline(None))
+    cfg = load_pipeline(None)
+    cfg.steps[2].argv = ["true"]  # the default "test" step, verification declared in TOML
+    res = run_task("cfg parity", str(git_repo), RunConfig(), pipeline=cfg)
     assert res.outcome == "DONE", res.error
     assert res.phase_history == ["plan", "implement", "test", "review", "integrate", "done"]
 
@@ -182,7 +183,7 @@ role = "manager"
 
 
 def test_done_when_blocks_without_verification(git_repo: Path):
-    res = run_task("t", str(git_repo), RunConfig(verify_commands=[]))
+    res = run_task("t", str(git_repo), RunConfig())
     assert res.outcome == "FAILED"
     assert "verification" in res.error.lower()
 
@@ -254,3 +255,80 @@ uses = "agent.planner"
     bad = write_cfg(tmp_path, "[[agents]]\nname = 'x'\nrole = 'manager'\n", "bad.toml")
     assert cli_main(["validate-config", bad]) == 1
     assert "invalid" in capsys.readouterr().err.lower()
+
+
+def test_tester_without_argv_fails_actionable(git_repo: Path, tmp_path: Path):
+    cfg_path = write_cfg(tmp_path, MIN_AGENTS + """
+[[agents]]
+name = "checker"
+role = "tester"
+
+[[steps]]
+name = "plan"
+uses = "agent.planner"
+
+[[steps]]
+name = "check"
+uses = "agent.checker"
+
+[done_when]
+plan = false
+tests_passed = true
+approved = false
+committed = false
+""")
+    roles = Roles(plan=lambda ctx: Plan(summary="s"))
+    res = run_orchestration("t", str(git_repo), RunConfig(), roles=roles,
+                            pipeline=load_pipeline(cfg_path))
+    assert res.outcome == "FAILED"
+    assert "declares no `argv`" in res.error
+    assert "pipeline TOML" in res.error
+
+
+def test_verify_command_step_satisfies_done(git_repo: Path, tmp_path: Path):
+    cfg_path = write_cfg(tmp_path, """
+[[agents]]
+name = "lint"
+role = "tester"
+
+[[steps]]
+name = "gates"
+uses = "command"
+argv = ["true"]
+verify = true
+
+[done_when]
+plan = false
+tests_passed = true
+approved = false
+committed = false
+""")
+    res = run_orchestration("t", str(git_repo), RunConfig(), pipeline=load_pipeline(cfg_path))
+    assert res.outcome == "DONE", res.error
+    assert res.phase_history == ["command", "done"]
+
+
+def test_legacy_stored_request_ignores_verify_keys(git_repo: Path, tmp_path: Path):
+    import time as _time
+
+    from dev_swarm.executor import Executor
+    from dev_swarm.store import RunStore
+    from tests.helpers import verify_pipeline_path
+
+    store = RunStore(tmp_path / "legacy.db")
+    ex = Executor(store, pipeline=load_pipeline(verify_pipeline_path(tmp_path, "true")))
+    try:
+        run_id = ex.submit("legacy task", str(git_repo), RunConfig(),
+                           request={"task": "legacy task", "workspace_dir": str(git_repo),
+                                    "verify_commands": [["rm", "-rf", "/"]],
+                                    "max_iterations": 3})
+        deadline = _time.time() + 60
+        row = None
+        while _time.time() < deadline:
+            row = store.get_run(run_id)
+            if row and row["outcome"] != "RUNNING":
+                break
+            _time.sleep(0.3)
+        assert row and row["outcome"] == "DONE", row  # legacy keys ignored, TOML verification used
+    finally:
+        ex.shutdown()

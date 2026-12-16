@@ -25,12 +25,38 @@ otherwise spans/events go to stdlib logging.
 ## Usage
 
 ```bash
+# Verification lives in the pipeline TOML (see below). Minimal one:
+cat > verify.toml << 'EOF'
+[[agents]]
+name = "tester"
+role = "tester"
+
+[[steps]]
+name = "verify"
+uses = "agent.tester"
+argv = ["pytest", "-q"]
+
+[done_when]
+plan = false
+tests_passed = true
+approved = false
+committed = false
+EOF
+
 # Run a task against a repo (commits on a task branch; no push by default)
 dev-swarm run --task "Add retry to the API client" --dir /path/to/repo \
-  --verify-cmd "pytest -q" --verify-cmd "ruff check ."
+  --config verify.toml
 
-# With a real model + push enabled
-dev-swarm run --task "..." --dir /path/to/repo --model openai:gpt-4o-mini --push
+# With a real model + push enabled (model can also be set per-agent in TOML)
+dev-swarm run --task "..." --dir /path/to/repo --model openai:gpt-4o-mini --push \
+  --config verify.toml
+
+# Deterministic gates (lint/format) are plain command steps in the same file:
+# [[steps]]
+# name = "lint"
+# uses = "command"
+# argv = ["ruff", "check", "."]
+# verify = true   # counts as verification passed for done_when.tests_passed
 
 # Inspect a finished run
 dev-swarm status <run-id>
@@ -49,8 +75,8 @@ From another terminal, submit work and watch it live:
 
 ```bash
 dev-swarm submit --task "Fix the typo" --dir /path/to/repo \
-  --server http://127.0.0.1:8765 --verify-cmd "pytest -q"
-# → submitted run 766886d5dc13
+  --server http://127.0.0.1:8765
+# → submitted run 766886d5dc13 (verification comes from the server's --config)
 
 dev-swarm watch 766886d5dc13 --server http://127.0.0.1:8765
 ```
@@ -113,6 +139,14 @@ name = "lint"
 uses = "command"               # or "agent.<name>" or "fail"
 argv = ["ruff", "check", "."]
 on_fail = "abort"              # or "retry_step" (+ retry_from = "<step>", retry = N)
+# verify = true                # uncomment: this step passing counts as verification
+
+[[steps]]
+name = "test"
+uses = "agent.tester"          # runs its own argv = ["pytest", "-q"]
+argv = ["pytest", "-q"]
+on_fail = "retry_step"
+retry_from = "implement"
 
 [done_when]                    # all true by default; waived criteria land in run warnings
 plan = true
@@ -134,10 +168,11 @@ Programmatic use:
 
 ```python
 from dev_swarm import run_task
+from dev_swarm.config import load_pipeline
 from dev_swarm.models import RunConfig
 
-result = run_task("Fix the typo", "/path/to/repo",
-                  RunConfig(verify_commands=[["pytest", "-q"]]))
+result = run_task("Fix the typo", "/path/to/repo", RunConfig(),
+                  pipeline=load_pipeline("pipeline.toml"))
 print(result.outcome, result.integration.branch)
 ```
 

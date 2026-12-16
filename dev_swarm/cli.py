@@ -12,13 +12,6 @@ from .api import load_run, run_task
 from .models import RunConfig
 
 
-def _parse_verify(values: list[str] | None) -> list[list[str]]:
-    out: list[list[str]] = []
-    for v in values or []:
-        out.append(v.split())
-    return out
-
-
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="dev-swarm", description="Observable dev-agent swarm (pydantic-ai).")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -26,8 +19,6 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run", help="Run a task against a workspace.")
     r.add_argument("--task", required=True, help="Problem/card description.")
     r.add_argument("--dir", required=True, help="Target git repository directory.")
-    r.add_argument("--verify-cmd", action="append", default=[],
-                   help='Verification command, e.g. --verify-cmd "pytest -q". Repeatable.')
     r.add_argument("--max-iterations", type=int, default=3)
     r.add_argument("--timeout", type=float, default=120.0)
     r.add_argument("--push", action="store_true", help="Allow push of the task branch (default: commit only).")
@@ -55,7 +46,6 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--task", required=True)
     b.add_argument("--dir", required=True)
     b.add_argument("--server", default="http://127.0.0.1:8765")
-    b.add_argument("--verify-cmd", action="append", default=[])
     b.add_argument("--max-iterations", type=int, default=3)
     b.add_argument("--push", action="store_true")
     b.add_argument("--model", default=None)
@@ -99,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         body = json.dumps({
             "task": args.task, "workspace_dir": args.dir,
-            "verify_commands": args.verify_cmd, "max_iterations": args.max_iterations,
+            "max_iterations": args.max_iterations,
             "allow_push": args.push, "model": args.model,
         }).encode()
         try:
@@ -144,7 +134,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"invalid workspace: {args.dir} (not a git repository)", file=sys.stderr)
         return 2
     config = RunConfig(
-        verify_commands=_parse_verify(args.verify_cmd),
         max_iterations=args.max_iterations,
         command_timeout=args.timeout,
         allow_push=args.push,

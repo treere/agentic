@@ -89,6 +89,7 @@ class StepDef(BaseModel):
     message: str = ""
     retry: int | None = None
     retry_from: str | None = None
+    verify: bool = False
     on_fail: Literal["abort", "retry_step"] = "abort"
 
     @field_validator("uses")

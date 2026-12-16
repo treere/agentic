@@ -84,7 +84,7 @@ def test_orchestrator_retry_then_done(git_repo: Path):
 
 
 def test_orchestrator_no_verification_never_done(git_repo: Path):
-    res = run_task("do thing", str(git_repo), RunConfig(verify_commands=[]))
+    res = run_task("do thing", str(git_repo), RunConfig())
     assert res.outcome == "FAILED"
     assert "verification" in res.error.lower()
 
@@ -107,7 +107,7 @@ def test_reviewer_is_read_only(git_repo: Path):
     ws = Workspace(git_repo)
     (git_repo / "code.py").write_text("print(1)\n")
     before = (git_repo / "code.py").read_text()
-    ctx = type("C", (), {"ws": ws, "config": RunConfig(verify_commands=[["true"]]), "run_id": "r", "task": "t"})()
+    ctx = type("C", (), {"ws": ws, "config": RunConfig(), "run_id": "r", "task": "t"})()
     verdict = rev.review(ctx, Plan(summary="s"), CodeChange(summary="c", changed_files=["code.py"]),
                          TestReport(passed=True, command="true", exit_code=0))
     assert isinstance(verdict.approved, bool)

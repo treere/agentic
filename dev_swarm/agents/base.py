@@ -6,6 +6,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeVar
 
+from ..config import StepDef
 from ..models import RunConfig
 from ..workspace import Workspace
 
@@ -23,6 +24,7 @@ class AgentContext:
     task: str
     agent_def: AgentDef | None = None
     cancel: threading.Event | None = None
+    step: StepDef | None = None
 
 
 def resolve_model(ctx: AgentContext) -> str | None:

@@ -35,7 +35,6 @@ observability.add_event_sink(_sink)
 class SubmitRequest(BaseModel):
     task: str = Field(min_length=1)
     workspace_dir: str = Field(min_length=1)
-    verify_commands: list[str] = Field(default_factory=list)
     max_iterations: int = 3
     command_timeout: float = 120.0
     allow_push: bool = False
@@ -96,7 +95,6 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
     def submit_run(req: SubmitRequest) -> dict[str, str]:
         ws = _check_workspace(req.workspace_dir)
         config = RunConfig(
-            verify_commands=[c.split() for c in req.verify_commands],
             max_iterations=req.max_iterations, command_timeout=req.command_timeout,
             allow_push=req.allow_push, model=req.model,
         )

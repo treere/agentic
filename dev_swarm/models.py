@@ -29,11 +29,10 @@ class TaskInput(BaseModel):
 class RunConfig(BaseModel):
     """Operator-controlled knobs. Push defaults to OFF (safe-by-default)."""
 
-    verify_commands: list[list[str]] = Field(default_factory=list)
     max_iterations: int = 3
     command_timeout: float = 120.0
     allow_push: bool = False
-    model: str | None = None  # pydantic-ai model string, e.g. "openai:gpt-4o-mini"
+    model: str | None = None  # pydantic-ai model string, e.g. "openai:gpt-4o-mini" or "openai-codex:..."
     store_dir: str = ".dev_swarm_runs"
 
 

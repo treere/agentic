@@ -13,6 +13,13 @@ from fastapi.testclient import TestClient
 from dev_swarm import tools_git
 from dev_swarm.service import create_app
 from dev_swarm.store import RunStore
+from tests.helpers import default_pipeline_with_verify, verify_pipeline_path
+
+
+def app_with_verify(tmp_path: Path, db: str, *argv: str, **kwargs) -> TestClient:
+    return TestClient(create_app(tmp_path / db,
+                                 config_path=default_pipeline_with_verify(tmp_path, *argv),
+                                 **kwargs))
 
 
 @pytest.fixture
@@ -44,25 +51,23 @@ def test_allowlist_accept_reject(git_repo: Path, tmp_path: Path):
     other = tmp_path / "other"
     other.mkdir()
     subprocess.run(["git", "init", "-qb", "main"], cwd=other, check=True, capture_output=True)
-    client = TestClient(create_app(tmp_path / "a.db", allowed_roots=[str(git_repo)]))
-    ok = client.post("/runs", json={"task": "in", "workspace_dir": str(git_repo),
-                                    "verify_commands": ["true"]})
+    client = app_with_verify(tmp_path, "a.db", "true", allowed_roots=[str(git_repo)])
+    ok = client.post("/runs", json={"task": "in", "workspace_dir": str(git_repo)})
     assert ok.status_code == 202
     wait_outcome(client, ok.json()["run_id"])
     bad = client.post("/runs", json={"task": "out", "workspace_dir": str(other)})
     assert bad.status_code == 422
     assert "allowed roots" in bad.text
     # no roots configured -> current behavior (allowed)
-    open_client = TestClient(create_app(tmp_path / "b.db"))
+    open_client = app_with_verify(tmp_path, "b.db", "true")
     r = open_client.post("/runs", json={"task": "in", "workspace_dir": str(other)})
     assert r.status_code == 202
     wait_outcome(open_client, r.json()["run_id"])
 
 
 def test_retry_resubmits_identical_params(git_repo: Path, tmp_path: Path):
-    client = TestClient(create_app(tmp_path / "r.db"))
-    first = client.post("/runs", json={"task": "retry me", "workspace_dir": str(git_repo),
-                                       "verify_commands": ["true"]}).json()["run_id"]
+    client = app_with_verify(tmp_path, "r.db", "true")
+    first = client.post("/runs", json={"task": "retry me", "workspace_dir": str(git_repo)}).json()["run_id"]
     wait_outcome(client, first)
     second = client.post(f"/runs/{first}/retry").json()["run_id"]
     assert second != first
@@ -82,12 +87,10 @@ def test_retry_unknown_and_missing_params(tmp_path: Path):
 
 
 def test_retry_busy_workspace_conflict(git_repo: Path, tmp_path: Path):
-    client = TestClient(create_app(tmp_path / "r3.db"))
-    done = client.post("/runs", json={"task": "quick", "workspace_dir": str(git_repo),
-                                      "verify_commands": ["true"]}).json()["run_id"]
+    client = app_with_verify(tmp_path, "r3.db", "sleep", "6")
+    done = client.post("/runs", json={"task": "quick", "workspace_dir": str(git_repo)}).json()["run_id"]
     wait_outcome(client, done)
-    slow = client.post("/runs", json={"task": "slow", "workspace_dir": str(git_repo),
-                                      "verify_commands": ["sleep 8"]}).json()["run_id"]
+    slow = client.post("/runs", json={"task": "slow", "workspace_dir": str(git_repo)}).json()["run_id"]
     try:
         assert client.post(f"/runs/{done}/retry").status_code == 409
     finally:
@@ -95,9 +98,8 @@ def test_retry_busy_workspace_conflict(git_repo: Path, tmp_path: Path):
 
 
 def test_diff_endpoint(git_repo: Path, tmp_path: Path):
-    client = TestClient(create_app(tmp_path / "d.db"))
-    run_id = client.post("/runs", json={"task": "diff me", "workspace_dir": str(git_repo),
-                                        "verify_commands": ["true"]}).json()["run_id"]
+    client = app_with_verify(tmp_path, "d.db", "true")
+    run_id = client.post("/runs", json={"task": "diff me", "workspace_dir": str(git_repo)}).json()["run_id"]
     wait_outcome(client, run_id)
     r = client.get(f"/runs/{run_id}/diff")
     assert r.status_code == 200, r.text
