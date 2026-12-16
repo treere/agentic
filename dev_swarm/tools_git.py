@@ -176,27 +176,64 @@ def diff_has_deletions(ws: Workspace, paths: list[str]) -> bool:
     Used to enforce the tests-are-append-only rule: new tests may be added,
     but existing test lines must not be modified or deleted.
     """
+    return bool(diff_deleted_lines(ws, paths))
+
+
+def diff_deleted_lines(ws: Workspace, paths: list[str]) -> list[str]:
+    """Removed lines (working tree vs HEAD) for *paths*, without the `---` headers."""
     if not paths:
-        return False
+        return []
     with span("tool.git_diff_check"):
-        proc = _git(ws, "diff", "-U0", "--", *paths)
+        proc = _git(ws, "diff", "-U0", "HEAD", "--", *paths)
+        if proc.returncode != 0:
+            # No HEAD yet (fresh repo): fall back to worktree-vs-index diff.
+            proc = _git(ws, "diff", "-U0", "--", *paths)
     if proc.returncode != 0:
-        return False
-    return any(line.startswith("-") and not line.startswith("---") for line in proc.stdout.splitlines())
+        return []
+    return [line[1:] for line in proc.stdout.splitlines()
+            if line.startswith("-") and not line.startswith("---")]
 
 
-def branch_diff(ws: Workspace, branch: str, cap: int = DIFF_CAP) -> dict:
-    """Unified diff of *branch* against its base. Read-only. Truncated over *cap* bytes."""
+def head_commit(ws: Workspace) -> str:
+    return _git(ws, "rev-parse", "HEAD").stdout.strip()
+
+
+def parent_commit(ws: Workspace, rev: str) -> str:
+    proc = _git(ws, "rev-parse", f"{rev}^")
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def merge_base(ws: Workspace, a: str, b: str) -> str:
+    proc = _git(ws, "merge-base", a, b)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def working_tree_diff(ws: Workspace, cap: int = 20_000) -> str:
+    """Bounded `git diff HEAD` patch (tracked changes, staged or not)."""
+    with span("tool.git_diff_head"):
+        proc = _git(ws, "diff", "HEAD")
+    return (proc.stdout or "")[:cap]
+
+
+def branch_diff(ws: Workspace, branch: str, cap: int = DIFF_CAP, base_ref: str = "") -> dict:
+    """Unified diff of *branch* against its base. Read-only. Truncated over *cap* bytes.
+
+    *base_ref* (a commit the branch started from, recorded at integration
+    time) wins over the main/master merge-base heuristic.
+    """
     if _git(ws, "rev-parse", "--verify", branch).returncode != 0:
         raise ValueError(f"unknown branch {branch!r}")
     commit = _git(ws, "rev-parse", branch).stdout.strip()
     base: str | None = None
-    for ref in DEFAULT_BRANCHES:
-        if _git(ws, "rev-parse", "--verify", ref).returncode == 0:
-            proc = _git(ws, "merge-base", ref, branch)
-            if proc.returncode == 0 and proc.stdout.strip():
-                base = proc.stdout.strip()
-                break
+    if base_ref and _git(ws, "rev-parse", "--verify", f"{base_ref}^{{commit}}").returncode == 0:
+        base = base_ref
+    if base is None:
+        for ref in DEFAULT_BRANCHES:
+            if _git(ws, "rev-parse", "--verify", ref).returncode == 0:
+                mb = merge_base(ws, ref, branch)
+                if mb:
+                    base = mb
+                    break
     if base is None:
         parent = _git(ws, "rev-parse", f"{commit}^")
         base = parent.stdout.strip() if parent.returncode == 0 else EMPTY_TREE

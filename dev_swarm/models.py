@@ -21,23 +21,20 @@ class Phase(str, Enum):
     CANCELLED = "cancelled"
 
 
-class TaskInput(BaseModel):
-    description: str = Field(min_length=1)
-    workspace_dir: str = Field(min_length=1)
-
-
 class RunConfig(BaseModel):
     """Operator-controlled knobs. Push defaults to OFF (safe-by-default)."""
 
-    max_iterations: int = 3
-    max_tokens: int = 0  # 0 = unlimited; cumulative known usage stops the run
-    command_timeout: float = 120.0
+    max_iterations: int = Field(default=3, ge=0, le=1000)
+    max_tokens: int = Field(default=0, ge=0)  # 0 = unlimited; cumulative known usage stops the run
+    command_timeout: float = Field(default=120.0, gt=0, le=86400.0)
     allow_push: bool = False
     open_pr: bool = False
     worktree: bool = False
     base_branch: str = ""
     model: str | None = None  # pydantic-ai model string, e.g. "openai:gpt-4o-mini" or "openai-codex:..."
-    store_dir: str = ".dev_swarm_runs"
+    # "" = do not write a per-run JSON file (service/library runs use the
+    # SQLite store). The CLI `run` command passes its --store-dir explicitly.
+    store_dir: str = ""
 
 
 class Plan(BaseModel):
@@ -71,6 +68,7 @@ class IntegrationResult(BaseModel):
     committed: bool = False
     branch: str = ""
     commit: str = ""
+    base_commit: str = ""  # tip the branch started from (for accurate diffs)
     pushed: bool = False
     pr_url: str = ""
     error: str = ""

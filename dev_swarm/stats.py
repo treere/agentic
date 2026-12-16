@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from collections import Counter
-from datetime import datetime
-from typing import Any
-
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from .store import RunStore
 
@@ -27,16 +24,10 @@ def parse_time(value: str) -> str:
         raise ValueError(f"bad time {value!r} (expected ISO or e.g. '7d')")
 
 
-def _payload(ev: dict[str, Any]) -> dict[str, Any]:
-    try:
-        return json.loads(ev["payload"]) if isinstance(ev["payload"], str) else (ev["payload"] or {})
-    except Exception:
-        return {}
-
-
 def compute_stats(store: RunStore, workspace_like: str | None = None,
                   since: str | None = None, until: str | None = None) -> dict[str, Any]:
-    rows = store.list_runs_filtered(workspace_like=workspace_like, since=since, until=until, limit=100000)
+    rows = store.list_runs_filtered(workspace_like=workspace_like, since=since,
+                                    until=until, limit=100000, light=True)
     by_outcome: Counter[str] = Counter(r["outcome"] for r in rows)
     term = [r for r in rows if r["outcome"] != "RUNNING"]
     done = by_outcome.get("DONE", 0)
@@ -52,17 +43,16 @@ def compute_stats(store: RunStore, workspace_like: str | None = None,
     tok_in = tok_out = 0
     tok_by_model: Counter[str] = Counter()
     tok_by_ws: Counter[str] = Counter()
-    for r in rows:
-        for ev in store.all_events(r["run_id"]):
-            p = _payload(ev)
-            if ev["kind"] == "step" and not p.get("ok", True):
-                fails[p.get("step", "?")] += 1
-            if ev["kind"] == "step" and p.get("tokens_in") is not None:
-                ti, to = int(p["tokens_in"]), int(p.get("tokens_out") or 0)
-                tok_in += ti
-                tok_out += to
-                tok_by_model[p.get("model") or "unknown"] += ti + to
-                tok_by_ws[r["workspace_dir"]] += ti + to
+    for ws_dir, step, ok, model, tin, tout in store.step_signals(
+            workspace_like=workspace_like, since=since, until=until):
+        if ok is not None and not ok:
+            fails[step or "?"] += 1
+        if tin is not None:
+            ti, to = int(tin), int(tout or 0)
+            tok_in += ti
+            tok_out += to
+            tok_by_model[model or "unknown"] += ti + to
+            tok_by_ws[ws_dir] += ti + to
     by_ws: Counter[str] = Counter(r["workspace_dir"] for r in rows)
     return {
         "runs": len(rows),

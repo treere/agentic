@@ -6,6 +6,7 @@ stdlib sqlite3 only. One connection per call (threads share nothing).
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,7 @@ class RunStore:
                     plan TEXT, test_report TEXT, review TEXT, integration TEXT,
                     error TEXT NOT NULL DEFAULT '', truncated INTEGER NOT NULL DEFAULT 0,
                     request TEXT, pipeline_source TEXT NOT NULL DEFAULT '',
+                    owner_pid INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL, finished_at TEXT)"""
             )
             conn.execute(
@@ -58,15 +60,53 @@ class RunStore:
                 conn.execute("ALTER TABLE runs ADD COLUMN request TEXT")
             if "pipeline_source" not in cols:
                 conn.execute("ALTER TABLE runs ADD COLUMN pipeline_source TEXT NOT NULL DEFAULT ''")
+            if "owner_pid" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN owner_pid INTEGER NOT NULL DEFAULT 0")
 
     # -- runs ------------------------------------------------------------
     def create_run(self, run_id: str, task: str, workspace_dir: str,
-                     pipeline_source: str = "") -> None:
+                     pipeline_source: str = "", owner_pid: int = 0) -> None:
         with self._connect() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO runs(run_id, task, workspace_dir, created_at, pipeline_source) VALUES(?,?,?,?,?)",
-                (run_id, task, workspace_dir, _now(), pipeline_source),
+                "INSERT OR IGNORE INTO runs(run_id, task, workspace_dir, created_at, pipeline_source, owner_pid) "
+                "VALUES(?,?,?,?,?,?)",
+                (run_id, task, workspace_dir, _now(), pipeline_source, owner_pid),
             )
+
+    def interrupt_stale_runs(self, current_pid: int, started_before: str) -> int:
+        """Mark RUNNING rows whose owner process is gone as INTERRUPTED.
+
+        A row is stale when its recorded owner pid differs from *current_pid*
+        and that pid is no longer alive, or (legacy rows with no pid) it was
+        created before this process started. Rows owned by a live pid (e.g.
+        a second process sharing the DB) are left alone. Returns the count.
+        """
+        def _alive(pid: int) -> bool:
+            try:
+                os.kill(pid, 0)
+                return True
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+            except OSError:
+                return False
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT run_id, owner_pid, created_at FROM runs WHERE outcome = 'RUNNING'"
+            ).fetchall()
+            stale = [r["run_id"] for r in rows
+                     if (r["owner_pid"] and r["owner_pid"] != current_pid and not _alive(r["owner_pid"]))
+                     or (not r["owner_pid"] and (r["created_at"] or "") < started_before)]
+            for rid in stale:
+                conn.execute(
+                    "UPDATE runs SET outcome = 'INTERRUPTED', phase = 'failed', "
+                    "error = 'interrupted: owner process gone (restart)', finished_at = ? "
+                    "WHERE run_id = ?",
+                    (_now(), rid),
+                )
+            return len(stale)
 
     def update_run(self, run_id: str, fields: dict[str, Any]) -> None:
         if not fields:
@@ -107,7 +147,7 @@ class RunStore:
     def list_runs_filtered(self, outcome: str | None = None, workspace_like: str | None = None,
                            task_like: str | None = None, since: str | None = None,
                            until: str | None = None, limit: int = 200,
-                           workspace_exact: str | None = None) -> list[dict[str, Any]]:
+                           workspace_exact: str | None = None, light: bool = False) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
         if outcome:
@@ -129,11 +169,68 @@ class RunStore:
             clauses.append("created_at <= ?")
             params.append(until)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        columns = ("run_id, workspace_dir, outcome, phase, iterations, created_at, finished_at,"
+                   " error, task" if light else "*")
         with self._connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM runs {where} ORDER BY created_at DESC, rowid DESC LIMIT ?", (*params, limit)
+                f"SELECT {columns} FROM runs {where} ORDER BY created_at DESC, rowid DESC LIMIT ?", (*params, limit)
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def workspace_stats(self) -> dict[str, dict[str, Any]]:
+        """Per-workspace run count / last activity from light columns only.
+
+        Rows arrive newest-first, so the first row seen per workspace is its
+        most recent run. Avoids loading full run blobs for project listings.
+        """
+        out: dict[str, dict[str, Any]] = {}
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT workspace_dir, outcome, created_at FROM runs "
+                "WHERE workspace_dir != '' ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
+        for r in rows:
+            entry = out.get(r["workspace_dir"])
+            if entry is None:
+                out[r["workspace_dir"]] = {
+                    "runs": 1, "active": r["outcome"] == "RUNNING",
+                    "last_outcome": r["outcome"], "last_at": r["created_at"],
+                }
+            else:
+                entry["runs"] += 1
+                entry["active"] = entry["active"] or r["outcome"] == "RUNNING"
+        return out
+
+    def step_signals(self, workspace_like: str | None = None, since: str | None = None,
+                     until: str | None = None) -> list[tuple[Any, ...]]:
+        """(workspace_dir, step, ok, model, tokens_in, tokens_out) for all step events.
+
+        One joined query with JSON extraction instead of one events query
+        per run. Columns may be None where the payload lacks the field.
+        """
+        clauses: list[str] = ["e.kind = 'step'"]
+        params: list[Any] = []
+        if workspace_like:
+            clauses.append("r.workspace_dir LIKE ?")
+            params.append(f"%{workspace_like}%")
+        if since:
+            clauses.append("r.created_at >= ?")
+            params.append(since)
+        if until:
+            clauses.append("r.created_at <= ?")
+            params.append(until)
+        where = " AND ".join(clauses)
+        with self._connect() as conn:
+            return conn.execute(
+                "SELECT r.workspace_dir, "
+                "json_extract(e.payload, '$.step'), "
+                "json_extract(e.payload, '$.ok'), "
+                "json_extract(e.payload, '$.model'), "
+                "json_extract(e.payload, '$.tokens_in'), "
+                "json_extract(e.payload, '$.tokens_out') "
+                f"FROM events e JOIN runs r ON r.run_id = e.run_id WHERE {where}",
+                params,
+            ).fetchall()
 
     def distinct_workspaces(self) -> list[str]:
         with self._connect() as conn:

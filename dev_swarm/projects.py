@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .config import load_pipeline
 from .store import RunStore
 from .workspace import Workspace
 
@@ -88,16 +87,26 @@ def scan_project_paths(roots: list[str], max_results: int = 200) -> set[str]:
 
 
 def worktree_flags(p: Path) -> tuple[bool, bool, str]:
-    """(supported, default, base_branch) from the project's pipeline [project] section."""
+    """(supported, default, base_branch) from the project's pipeline [project] section.
+
+    Parses only that table: a full pipeline load would also read/inline all
+    prompt and skill files for every project on every listing request.
+    """
     dir_cfg = p / ".devswarm" / "pipeline.toml"
     file_cfg = p / "devswarm.toml"
-    candidate = (p / ".devswarm") if dir_cfg.is_file() else (file_cfg if file_cfg.is_file() else None)
+    candidate = dir_cfg if dir_cfg.is_file() else (file_cfg if file_cfg.is_file() else None)
     if candidate is None:
         return True, False, ""
     try:
-        cfg = load_pipeline(candidate)
-        return (bool(cfg.project.worktree_supported), bool(cfg.project.worktree_default),
-                cfg.project.base_branch or "")
+        import tomllib
+
+        data = tomllib.loads(candidate.read_text())
+        section = data.get("project") or {}
+        if not isinstance(section, dict):
+            return True, False, ""
+        return (bool(section.get("worktree_supported", True)),
+                bool(section.get("worktree_default", False)),
+                str(section.get("base_branch") or ""))
     except Exception:
         return True, False, ""
 
@@ -109,9 +118,10 @@ def summarize_projects(store: RunStore, roots: list[str],
     for wd in store.distinct_workspaces():
         if wd:
             paths.add(resolved(wd))
-    by_ws: dict[str, list[dict[str, Any]]] = {}
-    for r in store.list_runs(limit=100000):
-        by_ws.setdefault(resolved(r["workspace_dir"]), []).append(r)
+    stats_by_ws = store.workspace_stats()
+    by_ws: dict[str, dict[str, Any]] = {}
+    for wd, entry in stats_by_ws.items():
+        by_ws[resolved(wd)] = entry
     out: list[dict[str, Any]] = []
     for path in sorted(paths):
         p = Path(path)
@@ -124,8 +134,7 @@ def summarize_projects(store: RunStore, roots: list[str],
             config_source, has_config = f"project:{file_cfg}", True
         else:
             config_source, has_config = "default", False
-        runs = by_ws.get(path, [])
-        last = runs[0] if runs else None
+        entry = by_ws.get(path)
         wt_supported, wt_default, wt_base = worktree_flags(p)
         out.append({
             "id": project_id(path),
@@ -135,13 +144,13 @@ def summarize_projects(store: RunStore, roots: list[str],
             "missing": not exists,
             "has_config": has_config,
             "config_source": config_source,
-            "runs": len(runs),
-            "active": any(r["outcome"] == "RUNNING" for r in runs),
+            "runs": entry["runs"] if entry else 0,
+            "active": bool(entry and entry["active"]),
             "worktree_supported": wt_supported,
             "worktree_default": wt_default,
             "base_branch": wt_base,
-            "last_outcome": last["outcome"] if last else None,
-            "last_at": last["created_at"] if last else None,
+            "last_outcome": entry["last_outcome"] if entry else None,
+            "last_at": entry["last_at"] if entry else None,
         })
     with_runs = sorted([x for x in out if x["runs"]], key=lambda x: x["last_at"] or "", reverse=True)
     zero = sorted([x for x in out if not x["runs"]], key=lambda x: (x["name"], x["path"]))

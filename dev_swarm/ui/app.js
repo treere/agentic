@@ -2,6 +2,14 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const KINDS = ["submitted", "phase", "retry", "failed", "done", "cancelled", "interrupted", "result"];
+// Optional API token (password-protected LAN deploys): ?token=... on first
+// load is stored once; APIs send it as a header, EventSource as a query.
+const swarmToken = (() => {
+  const q = new URLSearchParams(location.search).get("token");
+  if (q) localStorage.setItem("swarm-token", q);
+  return localStorage.getItem("swarm-token") || "";
+})();
+const withToken = (u) => swarmToken ? u + (u.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(swarmToken) : u;
 
 const state = {
   runId: null, tab: "overview", q: "", status: "ALL",
@@ -22,7 +30,9 @@ function toast(msg, bad) {
 async function api(path, opts) {
   let res;
   try {
-    res = await fetch(path, opts);
+    const o = { ...(opts || {}) };
+    if (swarmToken) o.headers = { ...(o.headers || {}), "X-DevSwarm-Token": swarmToken };
+    res = await fetch(path, o);
   } catch (e) {
     setConn(false);
     throw new Error("cannot reach server");
@@ -116,7 +126,7 @@ function stopRunsFeed() {
 }
 function startRunsFeed(workspacePath) {
   stopRunsFeed();
-  const feedUrl = workspacePath ? `/runs/events?workspace=${encodeURIComponent(workspacePath)}` : "/runs/events";
+  const feedUrl = withToken(workspacePath ? `/runs/events?workspace=${encodeURIComponent(workspacePath)}` : "/runs/events");
   const fallback = () => { stopRunsFeed(); listFallback = setInterval(() => { if (!document.hidden) renderRuns(workspacePath); }, 5000); };
   try {
     runsES = new EventSource(feedUrl);
@@ -385,7 +395,7 @@ async function downloadExport(runId) {
   toast("collecting events…");
   try {
     const run = await api(`/runs/${runId}`);
-    const resp = await fetch(`/runs/${runId}/events`);
+    const resp = await fetch(withToken(`/runs/${runId}/events`));
     if (!resp.ok || !resp.body) throw new Error("events unavailable");
     const reader = resp.body.getReader();
     const dec = new TextDecoder();
@@ -436,7 +446,7 @@ function followRun(runId, live) {
   if (!live) return;  // terminal run: render once, no stream, no polling
   if (!state.events[runId]) state.events[runId] = [];
   try {
-    const es = new EventSource(`/runs/${runId}/events`);
+    const es = new EventSource(withToken(`/runs/${runId}/events`));
     state.source = es;
     const push = (kind, data) => {
       try { data = JSON.parse(data); } catch { /* keep raw */ }

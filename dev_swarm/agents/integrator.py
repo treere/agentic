@@ -12,9 +12,24 @@ def integrate(ctx: AgentContext) -> IntegrationResult:
     with span("agent.integrator", run_id=ctx.run_id):
         branch = tools_git.task_branch_name(ctx.run_id, ctx.task)
         try:
+            existed = tools_git.branch_exists(ctx.ws, branch)
             tools_git.create_branch(ctx.ws, branch)
             message = f"agent({ctx.run_id}): {ctx.task.strip()[:72]}"
-            commit = tools_git.commit_all(ctx.ws, message)
+            head_before = tools_git.head_commit(ctx.ws)
+            if existed and not tools_git.status(ctx.ws):
+                # Retry after a failed push: this run's commit already sits
+                # on the branch; reuse it instead of failing on a clean tree.
+                commit = head_before
+                base_commit = ""
+                for ref in tools_git.DEFAULT_BRANCHES:
+                    if tools_git.branch_exists(ctx.ws, ref):
+                        base_commit = tools_git.merge_base(ctx.ws, ref, branch)
+                        break
+                if not base_commit:
+                    base_commit = tools_git.parent_commit(ctx.ws, commit)
+            else:
+                commit = tools_git.commit_all(ctx.ws, message)
+                base_commit = head_before
             pushed = False
             pr_url = ""
             if ctx.config.allow_push:
@@ -23,7 +38,7 @@ def integrate(ctx: AgentContext) -> IntegrationResult:
             if ctx.config.open_pr:
                 pr_url, pushed = _maybe_open_pr(ctx, branch, message, pushed)
             return IntegrationResult(committed=True, branch=branch, commit=commit,
-                                     pushed=pushed, pr_url=pr_url)
+                                     base_commit=base_commit, pushed=pushed, pr_url=pr_url)
         except Exception as exc:
             return IntegrationResult(committed=False, branch=branch, error=str(exc))
 

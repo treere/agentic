@@ -27,8 +27,33 @@ def add_event_sink(fn: object) -> None:
 
 
 def add_secret(value: str) -> None:
-    if value and value not in _configured_secrets:
+    if value and len(value) >= 8 and value not in _configured_secrets:
         _configured_secrets.append(value)
+        # Secrets register per workspace .env over a service's life; keep the
+        # exact-value redaction list (scanned on every redact call) bounded.
+        del _configured_secrets[:-1000]
+
+
+_store_target: object | None = None
+_store_sink_registered = False
+
+
+def attach_event_store(store: object) -> None:
+    """Persist run events into *store* (one sink; latest store wins).
+
+    Shared by the HTTP service and the MCP server so both transports use the
+    same sink instead of their own globals. The store must provide
+    ``append_event(run_id, kind, payload)``.
+    """
+    global _store_target, _store_sink_registered
+    _store_target = store
+    if not _store_sink_registered:
+        def _sink(run_id: str, kind: str, payload: dict) -> None:
+            if _store_target is not None:
+                _store_target.append_event(run_id, kind, payload)  # type: ignore[attr-defined]
+
+        add_event_sink(_sink)
+        _store_sink_registered = True
 
 
 def redact(text):

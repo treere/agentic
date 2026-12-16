@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import urllib.request
 from pathlib import Path
@@ -109,6 +110,11 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _token_headers() -> dict[str, str]:
+    token = os.environ.get("DEV_SWARM_TOKEN") or ""
+    return {"X-DevSwarm-Token": token} if token else {}
+
+
 def _store_for(db: str) -> "RunStore":
     from .store import RunStore
 
@@ -137,9 +143,15 @@ def main(argv: list[str] | None = None) -> int:
 
         ensure_env(args.env_file, None)
 
+        if args.host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("DEV_SWARM_TOKEN"):
+            print("refusing non-loopback bind without DEV_SWARM_TOKEN set "
+                  "(the API submits runs that execute commands in workspaces)",
+                  file=sys.stderr)
+            return 2
         print(f"serving dev-swarm on http://{args.host}:{args.port} (db={args.db})")
         try:
-            app = create_app(args.db, config_path=args.config, allowed_roots=args.allowed_root)
+            app = create_app(args.db, pool_size=args.workers, config_path=args.config,
+                             allowed_roots=args.allowed_root)
         except RuntimeError as exc:
             print(f"invalid config: {exc}", file=sys.stderr)
             return 2
@@ -219,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             req = urllib.request.Request(
                 f"{args.server}/runs", data=body,
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", **_token_headers()},
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
                 run_id = json.load(resp)["run_id"]
@@ -320,7 +332,8 @@ def _watch(server: str, run_id: str) -> str:
 
     url = f"{server}/runs/{run_id}/events"
     try:
-        with urllib.request.urlopen(url, timeout=None) as resp:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=_token_headers()),
+                                    timeout=None) as resp:
             for raw in resp:
                 line = raw.decode(errors="replace").strip()
                 if line.startswith("data: ") and line != "data: {}":
@@ -331,7 +344,9 @@ def _watch(server: str, run_id: str) -> str:
     except OSError as exc:
         print(f"connection lost: {exc}", file=sys.stderr)
     try:
-        with urllib.request.urlopen(f"{server}/runs/{run_id}", timeout=15) as resp:
+        with urllib.request.urlopen(
+                urllib.request.Request(f"{server}/runs/{run_id}", headers=_token_headers()),
+                timeout=15) as resp:
             final = json.load(resp)
             print(f"run {run_id}: {final['outcome']}")
             return str(final["outcome"])

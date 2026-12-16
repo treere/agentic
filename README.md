@@ -71,6 +71,12 @@ dev-swarm serve --port 8765 --db .dev_swarm.db
 # dashboard: http://127.0.0.1:8765/
 ```
 
+Binding beyond loopback (e.g. `--host 0.0.0.0` for LAN access from a phone)
+requires `DEV_SWARM_TOKEN` — the service refuses to start without it. With a
+token set, API routes need the `X-DevSwarm-Token` header (the CLI sends it
+automatically from the same env var; the dashboard picks it up once from
+`http://<host>:8765/?token=<token>` and stores it locally).
+
 From another terminal, submit work and watch it live:
 
 ```bash

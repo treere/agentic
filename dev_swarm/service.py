@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import observability
@@ -21,23 +25,13 @@ from .workspace import Workspace
 
 UI_DIR = Path(__file__).parent / "ui"
 
-_current_store: RunStore | None = None
-
-
-def _sink(run_id: str, kind: str, payload: dict[str, Any]) -> None:
-    if _current_store is not None:
-        _current_store.append_event(run_id, kind, payload)
-
-
-observability.add_event_sink(_sink)
-
 
 class SubmitRequest(BaseModel):
     task: str = Field(min_length=1)
     workspace_dir: str = Field(min_length=1)
-    max_iterations: int = 3
-    max_tokens: int = 0
-    command_timeout: float = 120.0
+    max_iterations: int = Field(default=3, ge=0, le=1000)
+    max_tokens: int = Field(default=0, ge=0)
+    command_timeout: float = Field(default=120.0, gt=0, le=86400.0)
     allow_push: bool = False
     open_pr: bool = False
     worktree: bool = False
@@ -56,10 +50,14 @@ from .projects import validate_workspace as _validate_workspace
 
 def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
                config_path: str | None = None,
-               allowed_roots: list[str] | None = None) -> FastAPI:
-    global _current_store
+               allowed_roots: list[str] | None = None,
+               auth_token: str | None = None) -> FastAPI:
     store = RunStore(store_path)
-    _current_store = store
+    observability.attach_event_store(store)
+    # Close runs a previous (now dead) process left RUNNING; rows owned by a
+    # live pid are untouched.
+    store.interrupt_stale_runs(os.getpid(), datetime.now(timezone.utc).isoformat())
+    token = auth_token if auth_token is not None else (os.environ.get("DEV_SWARM_TOKEN") or "")
     # No config_path -> pipeline=None: resolved per submit (workspace file or default).
     pipeline = None
     source = "default"
@@ -78,9 +76,26 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         print(f"server pipeline override: {config_path} (wins over workspace devswarm.toml)")
     executor = Executor(store, pool_size=pool_size, pipeline=pipeline,
                         pipeline_source=source)
-    app = FastAPI(title="dev-swarm", version="0.1.0")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        executor.shutdown()
+
+    app = FastAPI(title="dev-swarm", version="0.1.0", lifespan=lifespan)
     app.state.executor = executor
     app.state.store = store
+
+    if token:
+        @app.middleware("http")
+        async def _require_token(request: Request, call_next):
+            path = request.url.path
+            if path.startswith("/runs") or path == "/projects":
+                supplied = (request.headers.get("x-devswarm-token")
+                            or request.query_params.get("token") or "")
+                if not hmac.compare_digest(supplied, token):
+                    return JSONResponse({"detail": "unauthorized"}, status_code=401)
+            return await call_next(request)
     # scan cache: paths only (summaries/counts stay fresh); history merged per request
     app.state._scan_cache: dict[str, Any] = {"at": 0.0, "paths": set()}
 
@@ -240,6 +255,23 @@ def _projects_summary(app: FastAPI, store: RunStore, roots: list[str]) -> list[d
     return _summarize_projects(store, roots, scan_paths=scan_paths)
 
 
+_SNAP_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+
+
+def _runs_snapshot_cached(store: RunStore, workspace: str | None = None, ttl: float = 1.0) -> list[dict[str, Any]]:
+    """Shared snapshot: every SSE tab reuses one DB scan per TTL window."""
+    import time as _time
+
+    key = (str(store.path), workspace or "")
+    now = _time.monotonic()
+    hit = _SNAP_CACHE.get(key)
+    if hit is not None and now - hit[0] < ttl:
+        return hit[1]
+    rows = _runs_snapshot(store, workspace=workspace)
+    _SNAP_CACHE[key] = (now, rows)
+    return rows
+
+
 async def _runs_feed(store: RunStore, poll_interval: float = 1.0, heartbeat_every: int = 15,
                      workspace: str | None = None):
     """Yield the runs list immediately, then only when it changes (+ heartbeats)."""
@@ -247,7 +279,7 @@ async def _runs_feed(store: RunStore, poll_interval: float = 1.0, heartbeat_ever
     last_hash = ""
     idle = 0
     while True:
-        rows = _runs_snapshot(store, workspace=workspace)
+        rows = _runs_snapshot_cached(store, workspace=workspace, ttl=poll_interval)
         digest = _snapshot_hash(rows)
         if digest != last_hash:
             last_hash = digest

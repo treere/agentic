@@ -54,13 +54,22 @@ def apply_changes(ctx: AgentContext, plan: Plan, feedback: str = "") -> CodeChan
         )
         llm = run_agent_llm(ctx, _CoderLLM, prompt, DEFAULT_SYSTEM_PROMPTS["coder"])
         if llm is not None and (llm.files or llm.edits):
-            changed: list[str] = []
+            # Validate every edit in memory first: a bad anchor late in the
+            # list must not leave earlier files half-patched on disk.
+            pending: dict[str, str] = {}
+            order: list[str] = []
             for edit in llm.edits:
-                current = tools_fs.read_file(ctx.ws, edit.path)
-                patched = apply_patch(current, edit.find, edit.replace, edit.path)
-                changed.append(tools_fs.write_file(ctx.ws, edit.path, patched))
+                current = pending.get(edit.path)
+                if current is None:
+                    current = tools_fs.read_file(ctx.ws, edit.path)
+                pending[edit.path] = apply_patch(current, edit.find, edit.replace, edit.path)
+                if edit.path not in order:
+                    order.append(edit.path)
             for path, content in llm.files.items():
-                changed.append(tools_fs.write_file(ctx.ws, path, content))
+                pending[path] = content
+                if path not in order:
+                    order.append(path)
+            changed = [tools_fs.write_file(ctx.ws, path, pending[path]) for path in order]
             return CodeChange(summary=llm.summary, changed_files=changed)
         # Fallback without a model: record the task trail so the run is observable.
         rel = "AGENT_RUN.md"

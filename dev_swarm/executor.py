@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -10,7 +11,7 @@ from uuid import uuid4
 from .api import run_task
 from .config import PipelineConfig, effective_base_branch, effective_worktree, resolve_pipeline
 from .models import RunConfig
-from .observability import event
+from .observability import add_secret, event
 from .orchestrator import Roles, WorkspaceBusyError
 from .store import RunStore
 from .workspace import Workspace
@@ -42,6 +43,10 @@ class Executor:
         from .dotenv import snapshot_env
 
         env_snapshot = snapshot_env(None, key)
+        # Exact-value redaction for this workspace's secrets: pattern-based
+        # redaction alone misses values printed without a `key=` label.
+        for secret_value in env_snapshot.values():
+            add_secret(secret_value)
         from .memory import build_digest
 
         memory_digest = build_digest(self.store, key)
@@ -70,7 +75,7 @@ class Executor:
                 raise WorkspaceBusyError(f"workspace busy: {key}")
             self._active[lock_key] = run_id
             self._tokens[run_id] = token
-            self.store.create_run(run_id, task, key, pipeline_source=source)
+            self.store.create_run(run_id, task, key, pipeline_source=source, owner_pid=os.getpid())
             if request is not None:
                 self.store.save_request(run_id, {**request, "pipeline_source": source})
             fut = self._pool.submit(self._run, run_id, task, key, config_eff, roles,

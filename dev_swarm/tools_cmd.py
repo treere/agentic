@@ -37,6 +37,7 @@ def run_command(
         except OSError as exc:
             return CommandResult(exit_code=127, stdout="", stderr=str(exc)[:2000])
         deadline = time.monotonic() + timeout
+        out = err = ""
         while True:
             if cancel is not None and cancel.is_set():
                 proc.kill()
@@ -45,17 +46,19 @@ def run_command(
                 except Exception:
                     pass
                 return CommandResult(exit_code=-1, stdout="", stderr="", cancelled=True)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                out, err = proc.communicate()
+                return CommandResult(exit_code=124, stdout=(out or "")[-OUTPUT_LIMIT:],
+                                     stderr=(err or "")[-OUTPUT_LIMIT:], timed_out=True)
             try:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    proc.kill()
-                    out, err = proc.communicate()
-                    return CommandResult(exit_code=124, stdout=(out or "")[-OUTPUT_LIMIT:],
-                                         stderr=(err or "")[-OUTPUT_LIMIT:], timed_out=True)
-                proc.wait(timeout=min(0.2, remaining))
+                # communicate() drains the pipes while waiting: a command
+                # printing more than the pipe buffer cannot deadlock us.
+                # Retrying after TimeoutExpired does not lose output.
+                out, err = proc.communicate(timeout=min(0.2, remaining))
                 break
             except subprocess.TimeoutExpired:
                 continue
-        out, err = proc.communicate()
         return CommandResult(exit_code=proc.returncode,
                              stdout=(out or "")[-OUTPUT_LIMIT:], stderr=(err or "")[-OUTPUT_LIMIT:])

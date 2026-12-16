@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -28,21 +30,9 @@ class MCPUnavailable(RuntimeError):
     """The `mcp` SDK is not installed; message carries the install hint."""
 
 
-_current_store: RunStore | None = None
-_sink_registered = False
-
-
 def _attach_store_sink(store: RunStore) -> None:
-    """Persist observability events into this plane's store (one sink, latest store wins)."""
-    global _current_store, _sink_registered
-    _current_store = store
-    if not _sink_registered:
-        def _sink(run_id: str, kind: str, payload: dict) -> None:
-            if _current_store is not None:
-                _current_store.append_event(run_id, kind, payload)
-
-        observability.add_event_sink(_sink)
-        _sink_registered = True
+    """Persist observability events into this plane's store (shared helper)."""
+    observability.attach_event_store(store)
 
 
 class ControlPlane:
@@ -203,6 +193,7 @@ def create_mcp_server(store_path: str | Path = ".dev_swarm.db",
     """Build the FastMCP/MCPServer instance with all tools/resources registered."""
     server_cls = _mcp_server_class()
     store = RunStore(store_path)
+    store.interrupt_stale_runs(os.getpid(), datetime.now(timezone.utc).isoformat())
     pipeline: PipelineConfig | None = None
     source = "default"
     if config_path:
@@ -306,16 +297,23 @@ def create_mcp_server(store_path: str | Path = ".dev_swarm.db",
 def serve(db: str = ".dev_swarm.db", allowed_roots: list[str] | None = None,
           config_path: str | None = None, transport: str = "stdio",
           host: str = "127.0.0.1", port: int = 8766) -> None:
-    server = create_mcp_server(db, allowed_roots=allowed_roots, config_path=config_path)
-    if transport == "http":
-        try:
-            server.run(transport="streamable-http", host=host, port=port)
-        except TypeError:
-            server.run(transport="http", host=host, port=port)
-    elif transport == "stdio":
-        server.run(transport="stdio")
-    else:
+    if transport not in ("stdio", "http"):
         raise ValueError(f"unknown transport: {transport!r} (expected stdio or http)")
+    if transport == "http" and host not in ("127.0.0.1", "localhost", "::1"):
+        # The HTTP transport has no auth: a network bind would hand run
+        # submission (command execution in workspaces) to the whole LAN.
+        raise ValueError("refusing non-loopback MCP HTTP bind (no auth); use stdio or a loopback host")
+    server = create_mcp_server(db, allowed_roots=allowed_roots, config_path=config_path)
+    try:
+        if transport == "http":
+            try:
+                server.run(transport="streamable-http", host=host, port=port)
+            except TypeError:
+                server.run(transport="http", host=host, port=port)
+        else:
+            server.run(transport="stdio")
+    finally:
+        server._devswarm_plane.executor.shutdown()
 
 
 def main(argv: list[str] | None = None) -> int:

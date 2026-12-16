@@ -32,13 +32,18 @@ def run_task(
 
 
 def _persist(result: RunResult, store_dir: str) -> Path | None:
+    if not store_dir:
+        return None  # opt-in: service/library runs live in the SQLite store
     try:
         dest = Path(store_dir)
         dest.mkdir(parents=True, exist_ok=True)
         path = dest / f"{result.run_id}.json"
         path.write_text(json.dumps(result.model_dump(), indent=2))
         return path
-    except Exception:
+    except Exception as exc:
+        from .observability import log
+
+        log.warning("run %s: could not persist JSON record: %s", result.run_id, exc)
         return None
 
 

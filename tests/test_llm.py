@@ -91,9 +91,9 @@ def _install_fake_openai(monkeypatch, record: dict):
     openai_mod = types.ModuleType("openai")
 
     class FakeAsyncClient:
-        def __init__(self, base_url=None, api_key=None, default_headers=None):
+        def __init__(self, base_url=None, api_key=None, default_headers=None, **kwargs):
             record["client"] = {"base_url": base_url, "api_key": api_key,
-                                "headers": default_headers}
+                                "headers": default_headers, **kwargs}
 
     openai_mod.AsyncOpenAI = FakeAsyncClient
     monkeypatch.setitem(sys.modules, "openai", openai_mod)
@@ -145,7 +145,8 @@ def test_build_agent_custom_wires_provider(monkeypatch):
     agent = build_agent(dict, "sys", "custom:muse-spark-1.3-contributor")
     assert agent is not None
     assert record["client"] == {"base_url": "http://x:1/v1", "api_key": "sekret",
-                                "headers": {"User-Agent": "dev-swarm/0.1"}}
+                                "headers": {"User-Agent": "dev-swarm/0.1"},
+                                "timeout": 300.0, "max_retries": 1}
     assert record["model"]["name"] == "muse-spark-1.3-contributor"
     assert record["agent"]["system"] == "sys"
 
@@ -180,7 +181,8 @@ def test_opencode_go_env_fallback(monkeypatch):
     monkeypatch.setenv("OPENCODE_GO_API_KEY", "k123")
     build_agent(dict, "s", "custom:m")
     assert record["client"] == {"base_url": "http://go:9/v1", "api_key": "k123",
-                                "headers": {"User-Agent": "dev-swarm/0.1"}}
+                                "headers": {"User-Agent": "dev-swarm/0.1"},
+                                "timeout": 300.0, "max_retries": 1}
 
 
 def test_run_custom_text_parses_json(monkeypatch):

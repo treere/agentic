@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from pydantic import BaseModel
 
 from .. import tools_git
@@ -32,8 +34,7 @@ def review(
                 comments=f"verification did not pass: {report.error or report.command}",
                 requested_changes=["make verification pass"],
             )
-        test_files = [f for f in change.changed_files
-                      if "test" in f.lower() and f.lower().endswith((".py", ".js", ".ts"))]
+        test_files = [f for f in change.changed_files if _is_protected_test_path(f)]
         if test_files:
             # Tests are append-only: new tests may be added, but existing test
             # lines must not be modified or deleted (anti-cheat: rewriting tests
@@ -50,9 +51,26 @@ def review(
                               "add new tests, do not rewrite existing ones"),
                     requested_changes=["restore existing tests; only add new ones"],
                 )
+        # pyproject.toml is legitimately edited (deps etc.), but deleting its
+        # test-runner settings (pytest/addopts/testpaths) is test-cheating.
+        if any(f.lower().endswith("pyproject.toml") for f in change.changed_files):
+            try:
+                deleted = tools_git.diff_deleted_lines(ctx.ws, ["pyproject.toml"])
+            except Exception:
+                deleted = None
+            if deleted is None or any(_TEST_SETTING.search(line) for line in deleted):
+                return ReviewVerdict(
+                    approved=False,
+                    comments="change deletes test-runner settings from pyproject.toml; tests are append-only",
+                    requested_changes=["restore the deleted test settings in pyproject.toml"],
+                )
+        try:
+            patch = tools_git.working_tree_diff(ctx.ws, cap=16000)
+        except Exception:
+            patch = diff
         prompt = (
             f"Task: {ctx.task}\nPlan: {plan.summary}\nChanged: {change.changed_files}\n"
-            f"Diff stat:\n{diff}\nStatus:\n{dirty}\nTest output:\n{report.output_tail[-2000:]}\n"
+            f"Diff:\n{patch}\nStatus:\n{dirty}\nTest output:\n{report.output_tail[-2000:]}\n"
             "Approve only if the change is minimal and verified. "
             "Test files may only gain new tests: reject any change that modifies "
             "or deletes existing test lines."
@@ -63,6 +81,20 @@ def review(
         llm = run_agent_llm(ctx, _ReviewLLM, prompt, DEFAULT_SYSTEM_PROMPTS["reviewer"])
         if llm is not None:
             return ReviewVerdict(approved=llm.approved, comments=llm.comments)
-        if "nothing to commit" in dirty and not diff and not change.changed_files:
-            return ReviewVerdict(approved=False, comments="no changes to review")
         return ReviewVerdict(approved=True, comments="verification passed; change looks minimal")
+
+
+_TEST_SETTING = re.compile(r"pytest|addopts|testpaths|pythonpath", re.I)
+_PROTECTED_CONFIGS = {"pytest.ini", "setup.cfg", "tox.ini", "conftest.py"}
+_PROTECTED_SUFFIXES = (".py", ".js", ".ts", ".sh", ".java", ".go", ".rb", ".rs")
+
+
+def _is_protected_test_path(path: str) -> bool:
+    parts = [p.lower() for p in path.replace("\\", "/").split("/") if p]
+    if not parts:
+        return False
+    if parts[-1] in _PROTECTED_CONFIGS:
+        return True
+    if any(part in ("tests", "test", "__tests__", "spec", "specs") for part in parts[:-1]):
+        return True
+    return "test" in parts[-1] and parts[-1].endswith(_PROTECTED_SUFFIXES)

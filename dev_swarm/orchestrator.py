@@ -100,34 +100,65 @@ def _stamp(result: RunResult) -> None:
 
 _WT_CREATE_LOCK = threading.Lock()  # serializes git worktree creation across runs
 
+# Held workspace locks: root -> (fd, file object). The OS releases an flock
+# when the holding process dies however it dies, so a crash cannot leave a
+# workspace locked forever (the old presence-file lock could).
+_HELD_LOCKS: dict[str, object] = {}
+_HELD_LOCKS_GUARD = threading.Lock()
 
-def _lock(ws: Workspace) -> None:
+
+def _lock_path(ws: Workspace):
     import hashlib
     import tempfile
     from pathlib import Path as _P
 
     digest = hashlib.sha1(str(ws.root).encode()).hexdigest()[:16]
-    path = _P(tempfile.gettempdir()) / f"dev_swarm_{digest}.lock"
-    try:
-        import os
+    return _P(tempfile.gettempdir()) / f"dev_swarm_{digest}.lock"
 
-        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+
+def _lock(ws: Workspace) -> None:
+    import os
+
+    path = _lock_path(ws)
+    key = str(ws.root)
+    try:
+        import fcntl
+    except ImportError:  # off-Unix fallback: presence file, as before
         try:
-            os.write(fd, str(os.getpid()).encode())
-        finally:
-            os.close(fd)
-    except FileExistsError:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            raise WorkspaceBusyError(f"workspace busy: {ws.root}")
+        with _HELD_LOCKS_GUARD:
+            _HELD_LOCKS[key] = ("excl", fd)
+        return
+    f = open(path, "a+")
+    try:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
         raise WorkspaceBusyError(f"workspace busy: {ws.root}")
+    with _HELD_LOCKS_GUARD:
+        _HELD_LOCKS[key] = ("flock", f)
 
 
 def _unlock(ws: Workspace) -> None:
-    import hashlib
-    import tempfile
-    from pathlib import Path as _P
-
-    digest = hashlib.sha1(str(ws.root).encode()).hexdigest()[:16]
+    key = str(ws.root)
+    with _HELD_LOCKS_GUARD:
+        held = _HELD_LOCKS.pop(key, None)
+    if held is None:
+        return
+    kind, obj = held  # type: ignore[misc]
     try:
-        (_P(tempfile.gettempdir()) / f"dev_swarm_{digest}.lock").unlink(missing_ok=True)
+        if kind == "flock":
+            import fcntl
+
+            fcntl.flock(obj.fileno(), fcntl.LOCK_UN)
+            obj.close()
+        else:
+            import os
+
+            os.close(obj)
+            _lock_path(ws).unlink(missing_ok=True)
     except Exception:
         pass
 
@@ -185,6 +216,7 @@ def _run_agent_step(
             _attempt(run_ctx, step_name, role, False, f"coder failed: {exc}", str(exc))
             return StepOutcome(ok=False, feedback=f"coder failed: {exc}", fail_prefix=prefix)
         files = ", ".join(run_ctx.change.changed_files)
+        run_ctx.verified = False  # code changed after any earlier passing test
         _attempt(run_ctx, step_name, role, True, f"changes applied: {files}", run_ctx.change.summary)
         return StepOutcome(ok=True)
     if role == "tester":
@@ -345,7 +377,9 @@ def _check_done(result: RunResult, pipeline: PipelineConfig, run_ctx: _RunContex
     unmet = []
     if dw.plan and result.plan is None:
         unmet.append("plan")
-    if dw.tests_passed and not (run_ctx.verified or (result.test_report and result.test_report.passed)):
+    if dw.tests_passed and not run_ctx.verified:
+        # `verified` (not the latest test_report) is the gate: a coder step
+        # after a passing test clears it, so stale passes cannot carry a run.
         unmet.append("tests_passed")
     if dw.approved and not (result.review and result.review.approved):
         unmet.append("approved")
@@ -429,20 +463,20 @@ def run_pipeline(
             if eff_base and not eff_wt:
                 if tools_git.status(ws):
                     return _fail(result, history,
-                                 f"cannot switch to base branch {eff_base!r}: workspace has uncommitted changes")
+                                 f"cannot switch to base branch {eff_base!r}: workspace has uncommitted changes", ws=exec_ws)
                 try:
                     tools_git.checkout_branch(ws, eff_base)
                 except Exception as exc:
-                    return _fail(result, history, f"cannot switch to base branch {eff_base!r}: {exc}")
+                    return _fail(result, history, f"cannot switch to base branch {eff_base!r}: {exc}", ws=exec_ws)
             idx = 0
             jumps_total = 0
             step_jumps: dict[str, int] = {}
             while idx < len(pipeline.steps):
                 if cancel is not None and cancel.is_set():
-                    return _cancelled(result, history)
+                    return _cancelled(result, history, ws=exec_ws)
                 if config.max_tokens > 0 and run_ctx.tokens_total > config.max_tokens:
                     return _fail(result, history,
-                                 f"token budget exceeded: {run_ctx.tokens_total}>{config.max_tokens}")
+                                 f"token budget exceeded: {run_ctx.tokens_total}>{config.max_tokens}", ws=exec_ws)
                 step = pipeline.steps[idx]
                 ctx = AgentContext(ws=exec_ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
                                    step=step, mcp_servers=pipeline.mcp.servers,
@@ -464,7 +498,7 @@ def run_pipeline(
                     try:
                         role = pipeline.agent(agent_name).role
                     except KeyError:
-                        return _fail(result, history, f"step {step.name!r} uses unknown agent {agent_name!r}")
+                        return _fail(result, history, f"step {step.name!r} uses unknown agent {agent_name!r}", ws=exec_ws)
                     outcome = _run_agent_step(role, agent_name, ctx, run_ctx, result, roles, pipeline,
                                               step.name)
                 _step_tokens = None
@@ -484,7 +518,7 @@ def run_pipeline(
                     continue
                 # cancellation cuts through retry/failure handling
                 if outcome.cancelled or (cancel is not None and cancel.is_set()):
-                    return _cancelled(result, history)
+                    return _cancelled(result, history, ws=exec_ws)
                 # failure: route or abort
                 run_ctx.feedback = outcome.feedback
                 for w in ctx.runtime_warnings:
@@ -494,17 +528,17 @@ def run_pipeline(
                 budget = step.retry if step.retry is not None else config.max_iterations
                 if (step.on_fail == "abort" or step_jumps.get(step.name, 0) >= budget
                         or jumps_total >= config.max_iterations):
-                    return _fail(result, history, f"{outcome.fail_prefix}: {outcome.feedback}"[:500])
+                    return _fail(result, history, f"{outcome.fail_prefix}: {outcome.feedback}"[:500], ws=exec_ws)
                 step_jumps[step.name] = step_jumps.get(step.name, 0) + 1
                 jumps_total += 1
                 result.iterations = jumps_total
                 target = step.retry_from or step.name
                 if target not in by_name:
-                    return _fail(result, history, f"step {step.name!r} retries from unknown step {target!r}")
+                    return _fail(result, history, f"step {step.name!r} retries from unknown step {target!r}", ws=exec_ws)
                 event(result.run_id, "retry", step=step.name, target=target, feedback=outcome.feedback[:200])
                 idx = by_name[target]
             if (unmet := _check_done(result, pipeline, run_ctx)) is not None:
-                return _fail(result, history, unmet)
+                return _fail(result, history, unmet, ws=exec_ws)
             _stamp(result)
             result.outcome = "DONE"
             result.phase = Phase.DONE
@@ -535,14 +569,14 @@ def run_orchestration(
                         cancel=cancel, pipeline_source=pipeline_source, memory_digest=memory_digest)
 
 
-def _cancelled(result: RunResult, history: list[str]) -> RunResult:
+def _cancelled(result: RunResult, history: list[str], ws: Workspace | None = None) -> RunResult:
     _stamp(result)
     result.outcome = "CANCELLED"
     result.phase = Phase.CANCELLED
     result.phase_history = [*history, Phase.CANCELLED.value]
     note = "cancelled by operator"
     try:
-        ws = Workspace(result.workspace_dir)
+        ws = ws or Workspace(result.workspace_dir)
         dirty = tools_git.status(ws)
         branch = tools_git.current_branch(ws)
         if dirty:
@@ -556,14 +590,14 @@ def _cancelled(result: RunResult, history: list[str]) -> RunResult:
     return result
 
 
-def _fail(result: RunResult, history: list[str], error: str) -> RunResult:
+def _fail(result: RunResult, history: list[str], error: str, ws: Workspace | None = None) -> RunResult:
     _stamp(result)
     result.outcome = "FAILED"
     result.phase = Phase.FAILED
     result.phase_history = [*history, Phase.FAILED.value]
     result.error = error
     try:
-        current = tools_git.status(Workspace(result.workspace_dir))
+        current = tools_git.status(ws or Workspace(result.workspace_dir))
         if current:
             result.error += f" | git status: {current[:200]}"
     except Exception:

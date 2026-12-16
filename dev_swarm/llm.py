@@ -139,7 +139,14 @@ def build_agent(output_type: type, system: str, model: str, toolsets: list | Non
     # accepts "auto"): let the model decide, structured-output tool included.
     # Stock pydantic-ai strings keep default behavior.
     settings = {"tool_choice": "auto"}
-    client = AsyncOpenAI(base_url=base_url, api_key=api_key, default_headers=headers)
+    try:
+        llm_timeout = float((env_get("DEV_SWARM_LLM_TIMEOUT") or "300").strip())
+    except ValueError:
+        llm_timeout = 300.0
+    # Explicit bounds: the SDK defaults (600s read x retries) can pin a
+    # workspace lock for half an hour on a hung endpoint.
+    client = AsyncOpenAI(base_url=base_url, api_key=api_key, default_headers=headers,
+                         timeout=llm_timeout, max_retries=1)
     provider = OpenAIProvider(openai_client=client)
     if _wire() == "responses":
         from pydantic_ai.models.openai import OpenAIResponsesModel  # type: ignore
