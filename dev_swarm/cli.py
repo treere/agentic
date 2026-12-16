@@ -57,7 +57,62 @@ def build_parser() -> argparse.ArgumentParser:
     w = sub.add_parser("watch", help="Stream a service run's events until it finishes.")
     w.add_argument("run_id")
     w.add_argument("--server", default="http://127.0.0.1:8765")
+
+    h = sub.add_parser("history", help="Browse recorded runs (service store).")
+    h.add_argument("run_id", nargs="?", default=None, help="Show one run's timeline.")
+    h.add_argument("--db", default=".dev_swarm.db")
+    h.add_argument("--outcome", default=None, help="Filter: DONE/FAILED/CANCELLED/...")
+    h.add_argument("--workspace", default=None, help="Substring filter on workspace path.")
+    h.add_argument("--task", default=None, help="Substring filter on task text.")
+    h.add_argument("--since", default=None, help="ISO time or Nd/Nh/Nm ago.")
+    h.add_argument("--until", default=None, help="ISO time or Nd/Nh/Nm ago.")
+    h.add_argument("--limit", type=int, default=50)
+
+    x = sub.add_parser("export", help="Export a run's post-mortem bundle.")
+    x.add_argument("run_id")
+    x.add_argument("--db", default=".dev_swarm.db")
+    x.add_argument("--format", choices=["json", "markdown"], default="json")
+    x.add_argument("--out", default=None, help="Write to file instead of stdout.")
+
+    t = sub.add_parser("stats", help="Aggregate statistics over recorded runs.")
+    t.add_argument("--db", default=".dev_swarm.db")
+    t.add_argument("--workspace", default=None)
+    t.add_argument("--since", default=None)
+    t.add_argument("--until", default=None)
+
+    pr = sub.add_parser("prune", help="Delete old terminal runs (preview unless --yes).")
+    pr.add_argument("--db", default=".dev_swarm.db")
+    pr.add_argument("--older-than", default=None, help="e.g. 30d (required).")
+    pr.add_argument("--yes", action="store_true", help="Actually delete (default: preview only).")
     return p
+
+
+def _store_for(db: str) -> "RunStore":
+    from .store import RunStore
+
+    return RunStore(db)
+
+
+def _parse_time(value: str) -> str:
+    """Accept ISO timestamps or `<N>d|h|m` ago shorthands; return ISO string."""
+    import re
+    from datetime import datetime, timedelta, timezone
+
+    m = re.fullmatch(r"(\d+)([dhm])", value.strip())
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        delta = {"d": timedelta(days=n), "h": timedelta(hours=n), "m": timedelta(minutes=n)}[unit]
+        return (datetime.now(timezone.utc) - delta).isoformat()
+    try:
+        return datetime.fromisoformat(value).isoformat()
+    except ValueError:
+        raise ValueError(f"bad time {value!r} (expected ISO or e.g. '7d')")
+
+
+def _present_run_row(row: dict) -> dict:
+    from .service import _present_run
+
+    return _present_run(dict(row))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -162,6 +217,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "watch":
         outcome = _watch(args.server.rstrip("/"), args.run_id)
         return 0 if outcome == "DONE" else 1
+    if args.cmd == "history":
+        return _cmd_history(args)
+    if args.cmd == "export":
+        return _cmd_export(args)
+    if args.cmd == "stats":
+        return _cmd_stats(args)
+    if args.cmd == "prune":
+        return _cmd_prune(args)
     if args.cmd == "status":
         try:
             res = load_run(args.run_id, args.store_dir)
@@ -232,6 +295,231 @@ def _watch(server: str, run_id: str) -> str:
             return str(final["outcome"])
     except Exception:
         return "FAILED"
+
+
+# ---- run history (read-mostly analysis over the store) --------------------
+
+def _short(iso: str | None) -> str:
+    return (iso or "")[:16].replace("T", " ")
+
+
+def _cmd_history(args) -> int:
+    try:
+        since = _parse_time(args.since) if args.since else None
+        until = _parse_time(args.until) if args.until else None
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    store = _store_for(args.db)
+    if args.run_id:
+        import json as _json
+
+        row = store.get_run(args.run_id)
+        if row is None:
+            print(f"unknown run id: {args.run_id}", file=sys.stderr)
+            return 1
+        rec = _present_run_row(row)
+        print(f"run {rec['run_id']}: {rec['outcome']} (phase={rec['phase']}, iters={rec['iterations']})")
+        print(f"task: {rec['task']}")
+        print(f"workspace: {rec['workspace_dir']}  pipeline: {rec.get('pipeline_source') or 'default'}")
+        print(f"created: {_short(rec['created_at'])}  finished: {_short(rec.get('finished_at')) or '—'}")
+        _integ = rec.get("integration") or {}
+        if _integ.get("branch"):
+            print(f"branch: {_integ['branch']} commit: {(_integ.get('commit') or '')[:12]}")
+        print("timeline:")
+        for ev in store.all_events(args.run_id):
+            try:
+                payload = _json.loads(ev["payload"]) if isinstance(ev["payload"], str) else ev["payload"]
+            except Exception:
+                payload = {}
+            detail = payload.get("phase") or payload.get("step") or payload.get("error", "")[:80]
+            model = payload.get("model")
+            dur = payload.get("duration_ms")
+            extra = "".join([
+                f" model={model}" if model else "",
+                f" {dur}ms" if dur is not None else "",
+            ])
+            print(f"  {ev['ts'][:19]:19} {ev['kind']:8} {detail}{extra}")
+        return 0
+    rows = store.list_runs_filtered(outcome=args.outcome, workspace_like=args.workspace,
+                                    task_like=args.task, since=since, until=until, limit=args.limit)
+    print(f"{'run':12} {'outcome':11} {'iters':5} {'age':16} task")
+    for r in rows:
+        task = (r["task"] or "")[:60].replace("\n", " ")
+        print(f"{r['run_id']:12} {r['outcome']:11} {r['iterations']:<5} {_short(r['created_at']):16} {task}")
+    print(f"({len(rows)} runs)")
+    return 0
+
+
+def _collect_diff(row: dict) -> dict:
+    """Best-effort branch diff for export; unavailable when the workspace is gone."""
+    try:
+        import json as _json
+
+        from . import tools_git
+        from .workspace import Workspace
+
+        integration = row.get("integration")
+        if isinstance(integration, str):
+            integration = _json.loads(integration) if integration else None
+        branch = (integration or {}).get("branch")
+        if not branch:
+            return {"unavailable": "no committed branch"}
+        ws = Workspace(row["workspace_dir"])
+        d = tools_git.branch_diff(ws, branch)
+        d["diff"] = d["diff"][:20000]
+        return d
+    except Exception as exc:
+        return {"unavailable": str(exc)[:200]}
+
+
+def _export_markdown(rec: dict, events: list[dict], diff: dict) -> str:
+    import json as _json
+
+    def pay(ev):
+        try:
+            return _json.loads(ev["payload"]) if isinstance(ev["payload"], str) else ev["payload"]
+        except Exception:
+            return {}
+
+    lines = [f"# Run {rec['run_id']} — {rec['outcome']}", "",
+             f"- task: {rec['task']}", f"- workspace: {rec['workspace_dir']}",
+             f"- pipeline: {rec.get('pipeline_source') or 'default'}",
+             f"- created: {rec.get('created_at')}  finished: {rec.get('finished_at') or '—'}",
+             f"- iterations: {rec.get('iterations', 0)}  phase: {rec.get('phase')}", ""]
+    integ = rec.get("integration") or {}
+    if integ.get("branch"):
+        lines += [f"- branch: {integ['branch']} @ {(integ.get('commit') or '')[:12]} pushed={integ.get('pushed')}", ""]
+    lines += ["## Timeline", "", "| time | kind | detail |", "|---|---|---|"]
+    for ev in events:
+        p = pay(ev)
+        detail = (p.get("phase") or p.get("step") or p.get("error", ""))[:120]
+        model = f" model={p['model']}" if p.get("model") else ""
+        dur = f" {p['duration_ms']}ms" if p.get("duration_ms") is not None else ""
+        lines.append(f"| {ev['ts'][:19]} | {ev['kind']} | {detail}{model}{dur} |")
+    lines += ["", "## Verdicts", ""]
+    for key in ("plan", "test_report", "review"):
+        v = rec.get(key)
+        lines.append(f"### {key}")
+        lines.append("```json" if v else "_none_")
+        if v:
+            lines.append(_json.dumps(v, indent=2)[:3000])
+            lines.append("```")
+        lines.append("")
+    if rec.get("error"):
+        lines += ["## Error", "", str(rec["error"])[:1000], ""]
+    lines += ["## Diff", ""]
+    if "files" in diff:
+        lines.append(f"{len(diff['files'])} files vs `{diff.get('base', '')[:12]}`"
+                     + (" (TRUNCATED)" if diff.get("truncated") else ""))
+        for f in diff["files"]:
+            lines.append(f"- {f['path']} +{f['additions']}/-{f['deletions']}")
+    else:
+        lines.append(f"_diff unavailable: {diff.get('unavailable')}_")
+    return "\n".join(lines) + "\n"
+
+
+def _cmd_export(args) -> int:
+    import json as _json
+
+    store = _store_for(args.db)
+    row = store.get_run(args.run_id)
+    if row is None:
+        print(f"unknown run id: {args.run_id}", file=sys.stderr)
+        return 1
+    rec = _present_run_row(row)
+    events = [{"id": e["id"], "kind": e["kind"], "payload": e["payload"], "ts": e["ts"]}
+              for e in store.all_events(args.run_id)]
+    diff = _collect_diff(row)
+    if args.format == "markdown":
+        out = _export_markdown(rec, events, diff)
+    else:
+        out = _json.dumps({"run": rec, "events": events, "diff": diff}, indent=2)
+    if args.out:
+        Path(args.out).write_text(out)
+        print(f"wrote {args.out} ({len(out)} bytes)")
+    else:
+        print(out)
+    return 0
+
+
+def _cmd_stats(args) -> int:
+    import json as _json
+    from collections import Counter
+    from datetime import datetime
+
+    try:
+        since = _parse_time(args.since) if args.since else None
+        until = _parse_time(args.until) if args.until else None
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    store = _store_for(args.db)
+    rows = store.list_runs_filtered(workspace_like=args.workspace, since=since, until=until, limit=100000)
+    if not rows:
+        print("no runs match")
+        return 0
+    by_outcome: Counter = Counter(r["outcome"] for r in rows)
+    term = [r for r in rows if r["outcome"] != "RUNNING"]
+    done = by_outcome.get("DONE", 0)
+    print(f"runs: {len(rows)} (terminal: {len(term)})")
+    print("by outcome: " + ", ".join(f"{k}={v}" for k, v in sorted(by_outcome.items())))
+    if term:
+        print(f"success rate: {done / len(term):.0%}  avg iterations: {sum(r['iterations'] for r in term) / len(term):.1f}")
+    durs = []
+    for r in term:
+        try:
+            a, b = r.get("created_at"), r.get("finished_at")
+            if a and b:
+                durs.append((datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds())
+        except Exception:
+            pass
+    if durs:
+        print(f"avg duration: {sum(durs) / len(durs):.0f}s over {len(durs)} finished runs")
+    fails: Counter = Counter()
+    for r in rows:
+        for ev in store.all_events(r["run_id"]):
+            try:
+                p = _json.loads(ev["payload"]) if isinstance(ev["payload"], str) else ev["payload"]
+            except Exception:
+                continue
+            if ev["kind"] == "step" and not p.get("ok", True):
+                fails[p.get("step", "?")] += 1
+    if fails:
+        print("top failing steps: " + ", ".join(f"{s}×{n}" for s, n in fails.most_common(5)))
+    by_ws: Counter = Counter(r["workspace_dir"] for r in rows)
+    print("by workspace:")
+    for ws, n in by_ws.most_common(10):
+        print(f"  {n:4}  {ws}")
+    return 0
+
+
+def _cmd_prune(args) -> int:
+    import re
+    from datetime import datetime, timedelta, timezone
+
+    if not args.older_than:
+        print("refusing prune without --older-than (e.g. --older-than 30d)", file=sys.stderr)
+        return 2
+    m = re.fullmatch(r"(\d+)([dhm])", args.older_than.strip())
+    if not m:
+        print("--older-than expects e.g. 30d, 12h, 90m", file=sys.stderr)
+        return 2
+    n, unit = int(m.group(1)), m.group(2)
+    delta = {"d": timedelta(days=n), "h": timedelta(hours=n), "m": timedelta(minutes=n)}[unit]
+    cutoff = (datetime.now(timezone.utc) - delta).isoformat()
+    store = _store_for(args.db)
+    if not args.yes:
+        # preview: count without deleting (transaction-free read)
+        rows = store.list_runs_filtered(limit=100000)
+        cand = [r for r in rows if r["outcome"] != "RUNNING"
+                and (r.get("finished_at") or r.get("created_at") or "") < cutoff]
+        print(f"would delete {len(cand)} terminal runs older than {args.older_than} (events go with them)")
+        print("re-run with --yes to delete")
+        return 0
+    n_runs, n_evs = store.delete_runs_older_than(cutoff)
+    print(f"deleted {n_runs} runs and {n_evs} events older than {args.older_than}")
+    return 0
 
 
 if __name__ == "__main__":

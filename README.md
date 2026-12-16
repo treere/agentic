@@ -119,7 +119,25 @@ Open the **New run** section at the top of the page: fill task, workspace,
 model, iterations and push flag (verification comes from the server's pipeline
 config), then submit — the page jumps to the live run detail. Finished runs show **Retry with same parameters**
 (resubmits the exact stored request) and **Show diff** (branch diff vs base,
-truncated over ~100KB).
+truncated over ~100KB). The Overview tab lists every agent step with its model
+and wall time.
+
+## History & post-mortem (service store)
+
+Every service run is recorded in `.dev_swarm.db` (runs + events). Query and
+analyze it later:
+
+```bash
+dev-swarm history --outcome FAILED --workspace myproj --since 7d
+dev-swarm history <run-id>            # timeline with phases, verdicts, models
+dev-swarm export <run-id> --format markdown --out postmortem.md
+dev-swarm stats --workspace myproj    # success rate, avg iters/duration, top failing steps
+dev-swarm prune --older-than 90d      # preview; add --yes to actually delete
+```
+
+Agent steps record their effective model (`heuristic` when no model is set)
+and duration, so post-mortems show who did what, with what, and how long it
+took. Old events without the fields render as `unknown`.
 
 Active runs show a **Cancel run** button (`DELETE /runs/{id}`): cancellation is
 cooperative — the run stops at the next safe point (a long verify command is

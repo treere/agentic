@@ -167,6 +167,7 @@ async function showRun(runId, follow) {
       ${stepper(r.phase_history || [], r.outcome)}
       <div class="actions">
         ${term ? `<button id="retryBtn">Retry with same parameters</button>` : `<button id="cancelBtn" class="danger">Cancel run</button>`}
+        <button id="exportBtn" class="ghost">Export JSON</button>
       </div>
     </div>
     <div class="tabs">
@@ -187,6 +188,8 @@ async function showRun(runId, follow) {
     await api(`/runs/${runId}`, { method: "DELETE" });
     toast("cancellation requested");
   });
+  const xb = $("#exportBtn");
+  if (xb) xb.onclick = () => downloadExport(runId);
   view.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { state.tab = b.dataset.tab; renderTab(r); }));
   renderTab(r);
   if (follow) followRun(runId);
@@ -211,7 +214,7 @@ function renderTab(r) {
   const runId = r.run_id;
   if (state.tab === "overview") {
     const t = r.test_report, v = r.review;
-    box.innerHTML = `
+    box.innerHTML = `<div class="card"><h2>Steps</h2><div id="stepsBox"></div></div>
       <div class="card"><h2>Plan</h2><p>${esc((r.plan && r.plan.summary) || "—")}</p>
       ${(r.plan?.steps || []).map((s) => `<div>• ${esc(s)}</div>`).join("")}</div>
       <div class="card"><h2>Test ${t ? `<span class="pill ${t.passed ? "DONE" : "FAILED"}">${t.passed ? "passed" : "failed"}</span>` : ""}</h2>
@@ -219,6 +222,7 @@ function renderTab(r) {
       <div class="card"><h2>Review ${v ? `<span class="pill ${v.approved ? "DONE" : "FAILED"}">${v.approved ? "approved" : "rejected"}</span>` : ""}</h2>
         <p>${esc((v && (v.comments || (v.requested_changes || []).join("; "))) || "—")}</p></div>
       ${(r.warnings || []).length ? `<div class="card"><h2>Warnings</h2>${r.warnings.map((w) => `<p>⚠ ${esc(w)}</p>`).join("")}</div>` : ""}`;
+    paintSteps(runId);
   } else if (state.tab === "events") {
     const kinds = [...new Set((state.events[runId] || []).map((e) => e.kind))];
     box.innerHTML = `<p class="row"><label class="muted">kind <select id="kindF">
@@ -249,6 +253,54 @@ function diffHtml(d) {
     <pre class="log">${esc(stat)}</pre><pre class="log">${esc(d.diff)}</pre>`;
 }
 
+function paintSteps(runId) {
+  const box = $("#stepsBox");
+  if (!box) return;
+  const steps = (state.events[runId] || []).filter((e) => e.kind === "step");
+  if (!steps.length) { box.innerHTML = `<span class="muted">step events stream in as the run progresses…</span>`; return; }
+  box.innerHTML = steps.map((e) => {
+    const d = typeof e.data === "object" ? e.data : {};
+    const ok = d.ok === false ? "bad" : "ok";
+    const meta = [d.step_kind || d.step || "", d.model || "unknown", d.duration_ms != null ? `${d.duration_ms}ms` : ""].filter(Boolean).join(" · ");
+    return `<span class="pill ${ok}" title="${esc(d.step || "")}">${esc(meta)}</span>`;
+  }).join(" ");
+}
+
+async function downloadExport(runId) {
+  toast("collecting events…");
+  try {
+    const run = await api(`/runs/${runId}`);
+    const resp = await fetch(`/runs/${runId}/events`);
+    if (!resp.ok || !resp.body) throw new Error("events unavailable");
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "", evs = [], cur = {};
+    for (;;) {
+      const { done, value } = await reader.read();
+      buf += dec.decode(value || new Uint8Array(), { stream: !done });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
+        let evKind = "", data = "";
+        for (const line of chunk.split("\n")) {
+          if (line.startsWith("event: ")) evKind = line.slice(7).trim();
+          else if (line.startsWith("data: ")) data += line.slice(6);
+        }
+        if (evKind === "done") break;
+        if (evKind) { try { data = JSON.parse(data); } catch { /* raw */ } cur = { kind: evKind, data }; evs.push(cur); }
+      }
+      if (done) break;
+    }
+    try { await reader.cancel(); } catch { /* already closed */ }
+    const blob = new Blob([JSON.stringify({ run, events: evs }, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `dev-swarm-${runId}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (e) { toast(`export failed: ${e.message}`, true); }
+}
+
 function paintEvents(runId) {
   const box = $("#events");
   if (!box) return;
@@ -271,7 +323,9 @@ function followRun(runId) {
     const push = (kind, data) => {
       try { data = JSON.parse(data); } catch { /* keep raw */ }
       state.events[runId].push({ kind, data });
-      if (state.tab === "events" && state.runId === runId) paintEvents(runId);
+      if (state.runId !== runId) return;
+      if (state.tab === "events") paintEvents(runId);
+      if (state.tab === "overview") paintSteps(runId);
     };
     KINDS.forEach((k) => es.addEventListener(k, (e) => push(k, e.data)));
     es.addEventListener("done", () => { stopFollow(); route(); });

@@ -31,8 +31,10 @@ def add_secret(value: str) -> None:
         _configured_secrets.append(value)
 
 
-def redact(text: str) -> str:
-    """Redact secret-looking values. Never raises."""
+def redact(text):
+    """Redact secret-looking values. Never raises; passes non-strings through."""
+    if not isinstance(text, str):
+        return text
     try:
         out = text or ""
         for pat in _SECRET_PATTERNS:
@@ -60,7 +62,7 @@ def _logfire():
 @contextmanager
 def span(span_name: str, **attrs: object) -> Iterator[None]:
     """Run/agent/tool span. Uses Logfire when available, else stdlib logging."""
-    safe = {k: redact(str(v)) for k, v in attrs.items()}
+    safe = {k: (redact(v) if isinstance(v, str) else v) for k, v in attrs.items()}
     lf = _logfire()
     if lf is not None:
         try:
@@ -81,7 +83,7 @@ def span(span_name: str, **attrs: object) -> Iterator[None]:
 
 def event(run_id: str, kind: str, **fields: object) -> None:
     """Structured run event (state transitions, verdicts, outcome)."""
-    safe = {k: redact(str(v)) for k, v in fields.items()}
+    safe = {k: (redact(v) if isinstance(v, str) else v) for k, v in fields.items()}
     lf = _logfire()
     payload = {"run_id": run_id, "kind": kind, **safe}
     for sink in list(_event_sinks):

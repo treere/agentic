@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -250,6 +251,24 @@ def _run_command_step(ctx: AgentContext, step: StepDef, run_ctx: _RunContext) ->
     return StepOutcome(ok=True)
 
 
+def _emit_step_event(run_id: str, step: StepDef, outcome: StepOutcome,
+                     ctx: AgentContext, t0: float, role: str = "") -> None:
+    """Record model + wall time for every executed step (analysis fuel)."""
+    from .agents.base import resolve_model
+
+    duration_ms = int((time.monotonic() - t0) * 1000)
+    agent_name = step.agent_name()
+    fields: dict[str, object] = {
+        "step": step.name,
+        "step_kind": f"agent:{role}" if agent_name else step.uses,
+        "ok": outcome.ok,
+        "duration_ms": duration_ms,
+    }
+    if agent_name:
+        fields["model"] = resolve_model(ctx) or "heuristic"
+    event(run_id, "step", **fields)
+
+
 def build_coder_brief(run_ctx: _RunContext) -> str:
     """Assemble what the coder needs: latest failure line, full verdicts/outputs, history.
 
@@ -364,12 +383,15 @@ def run_pipeline(
                                    step=step, mcp_servers=pipeline.mcp.servers,
                                    extra_context=recent_command_context(run_ctx))
                 go(_step_phase(step, pipeline))
+                _t0 = time.monotonic()
                 if step.uses == "fail":
                     outcome = StepOutcome(ok=False, feedback=step.message or "aborted by pipeline",
                                           fail_prefix=f"step {step.name!r} failed")
                     _attempt(run_ctx, step.name, "fail", False, outcome.feedback, step.message)
+                    role = ""
                 elif step.uses == "command":
                     outcome = _run_command_step(ctx, step, run_ctx)
+                    role = ""
                 else:
                     agent_name = step.agent_name() or ""
                     try:
@@ -383,6 +405,7 @@ def run_pipeline(
                     for w in ctx.runtime_warnings:
                         if w not in result.warnings:
                             result.warnings.append(w)
+                    _emit_step_event(result.run_id, step, outcome, ctx, _t0, role)
                     idx += 1
                     continue
                 # cancellation cuts through retry/failure handling
@@ -393,6 +416,7 @@ def run_pipeline(
                 for w in ctx.runtime_warnings:
                     if w not in result.warnings:
                         result.warnings.append(w)
+                _emit_step_event(result.run_id, step, outcome, ctx, _t0, role)
                 budget = step.retry if step.retry is not None else config.max_iterations
                 if (step.on_fail == "abort" or step_jumps.get(step.name, 0) >= budget
                         or jumps_total >= config.max_iterations):

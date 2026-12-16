@@ -104,6 +104,62 @@ class RunStore:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def list_runs_filtered(self, outcome: str | None = None, workspace_like: str | None = None,
+                           task_like: str | None = None, since: str | None = None,
+                           until: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if outcome:
+            clauses.append("outcome = ?")
+            params.append(outcome)
+        if workspace_like:
+            clauses.append("workspace_dir LIKE ?")
+            params.append(f"%{workspace_like}%")
+        if task_like:
+            clauses.append("task LIKE ?")
+            params.append(f"%{task_like}%")
+        if since:
+            clauses.append("created_at >= ?")
+            params.append(since)
+        if until:
+            clauses.append("created_at <= ?")
+            params.append(until)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM runs {where} ORDER BY created_at DESC, rowid DESC LIMIT ?", (*params, limit)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def all_events(self, run_id: str) -> list[dict[str, Any]]:
+        """All stored events for a run, in order (for export)."""
+        out, after, chunk = [], 0, 500
+        while True:
+            batch = self.get_events(run_id, after_id=after, limit=chunk)
+            if not batch:
+                return out
+            out.extend(batch)
+            after = batch[-1]["id"]
+
+    def delete_runs_older_than(self, cutoff_iso: str) -> tuple[int, int]:
+        """Delete terminal runs older than cutoff (created or finished). Returns (runs, events)."""
+        with self._connect() as conn:
+            old = conn.execute(
+                """SELECT run_id FROM runs WHERE outcome != 'RUNNING'
+                   AND COALESCE(NULLIF(finished_at, ''), created_at) < ?""",
+                (cutoff_iso,),
+            ).fetchall()
+            ids = [r["run_id"] for r in old]
+            ev_total = 0
+            for rid in ids:
+                ev_total += conn.execute("DELETE FROM events WHERE run_id = ?", (rid,)).rowcount or 0
+                conn.execute("DELETE FROM runs WHERE run_id = ?", (rid,))
+        # VACUUM cannot run inside a transaction: separate connection.
+        with self._connect() as conn:
+            conn.isolation_level = None
+            conn.execute("VACUUM")
+        return len(ids), ev_total
+
     # -- events ----------------------------------------------------------
     def append_event(self, run_id: str, kind: str, payload: dict[str, Any]) -> None:
         with self._connect() as conn:
