@@ -169,6 +169,20 @@ further, at submit time (UI checkboxes or CLI flags):
 - `--worktree` runs in an isolated `git worktree` on the task branch and
   removes it afterwards, so two runs can work the same repo in parallel
   without lock contention. Don't mix modes concurrently on one repo.
+- `--base-branch NAME` starts from that branch instead of current HEAD:
+  in a worktree it is the worktree's start point; in-place it checks the
+  branch out first (refusing on a dirty tree). Projects can also declare
+  defaults in the pipeline TOML — not every project supports worktrees:
+
+```toml
+[project]
+worktree_supported = false   # forbid worktrees for this project (422 on request)
+worktree_default = true      # runs default to worktree mode
+base_branch = "main"         # default starting branch (blank = current HEAD)
+```
+
+Submit-time values win over `[project]` defaults; requesting a worktree on a
+project that forbids them is rejected before anything runs.
 
 ```bash
 dev-swarm run --task "..." --dir ./repo --push --open-pr

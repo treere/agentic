@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from . import tools_cmd, tools_git
 from .agents import coder, integrator, planner, reviewer, tester
 from .agents.base import AgentContext
-from .config import REQUIRED_TOOLS, PipelineConfig, StepDef, load_pipeline, resolve_pipeline
+from .config import REQUIRED_TOOLS, PipelineConfig, StepDef, effective_base_branch, effective_worktree, load_pipeline, resolve_pipeline
 from .models import (
     CodeChange,
     IntegrationResult,
@@ -96,6 +96,9 @@ def _stamp(result: RunResult) -> None:
     from datetime import datetime, timezone
 
     result.finished_at = datetime.now(timezone.utc).isoformat()
+
+
+_WT_CREATE_LOCK = threading.Lock()  # serializes git worktree creation across runs
 
 
 def _lock(ws: Workspace) -> None:
@@ -371,8 +374,43 @@ def run_pipeline(
     if not ws.is_git_repo():
         raise ValueError(f"not a git repository: {ws.root}")
     try:
-        _lock(ws)
+        eff_wt = effective_worktree(bool(getattr(config, "worktree", False)), pipeline)
+        eff_base = effective_base_branch(str(getattr(config, "base_branch", "") or ""), pipeline)
+    except ValueError as exc:
+        result.outcome = "FAILED"
+        result.error = str(exc)
+        _stamp(result)
+        return result
+    if eff_base and not tools_git.branch_exists(ws, eff_base):
+        result.outcome = "FAILED"
+        result.error = f"base branch not found: {eff_base}"
+        _stamp(result)
+        return result
+    exec_ws = ws
+    wt_path: str | None = None
+    if eff_wt:
+        import tempfile
+        from pathlib import Path as _P
+
+        wt_path = str(_P(tempfile.gettempdir()) / f"devswarm-{result.run_id}")
+        try:
+            with _WT_CREATE_LOCK:
+                tools_git.worktree_add(ws, tools_git.task_branch_name(result.run_id, task), wt_path,
+                                       start_point=eff_base or "HEAD")
+            exec_ws = Workspace(wt_path)
+        except Exception as exc:
+            result.outcome = "FAILED"
+            result.error = f"cannot create worktree: {exc}"
+            _stamp(result)
+            return result
+    try:
+        _lock(exec_ws)
     except WorkspaceBusyError as exc:
+        if wt_path is not None:
+            try:
+                tools_git.worktree_remove(ws, wt_path)
+            except Exception:
+                pass
         result.outcome = "FAILED"
         result.error = str(exc)
         _stamp(result)
@@ -388,6 +426,14 @@ def run_pipeline(
 
     try:
         with span("run", run_id=result.run_id, task=task[:120]):
+            if eff_base and not eff_wt:
+                if tools_git.status(ws):
+                    return _fail(result, history,
+                                 f"cannot switch to base branch {eff_base!r}: workspace has uncommitted changes")
+                try:
+                    tools_git.checkout_branch(ws, eff_base)
+                except Exception as exc:
+                    return _fail(result, history, f"cannot switch to base branch {eff_base!r}: {exc}")
             idx = 0
             jumps_total = 0
             step_jumps: dict[str, int] = {}
@@ -398,7 +444,7 @@ def run_pipeline(
                     return _fail(result, history,
                                  f"token budget exceeded: {run_ctx.tokens_total}>{config.max_tokens}")
                 step = pipeline.steps[idx]
-                ctx = AgentContext(ws=ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
+                ctx = AgentContext(ws=exec_ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
                                    step=step, mcp_servers=pipeline.mcp.servers,
                                    extra_context=recent_command_context(run_ctx),
                                    memory_digest=run_ctx.memory_digest)
@@ -468,7 +514,12 @@ def run_pipeline(
                   commit=result.integration.commit if result.integration else "")
             return result
     finally:
-        _unlock(ws)
+        if wt_path is not None:
+            try:
+                tools_git.worktree_remove(ws, wt_path)
+            except Exception as exc:
+                event(result.run_id, "worktree_cleanup_failed", path=wt_path, error=str(exc)[:200])
+        _unlock(exec_ws)
 
 
 def run_orchestration(

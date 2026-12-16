@@ -214,6 +214,8 @@ async function showProject(id) {
       <dl class="kv">
         <dt>path</dt><dd class="mono">${esc(proj.path)} <button class="copy" id="copyProjPath" title="copy path">⧉</button></dd>
         <dt>config</dt><dd class="mono">${esc(proj.config_source)}</dd>
+        <dt>worktree</dt><dd>${proj.worktree_supported === false ? '<span class="muted">not supported by this project</span>' : proj.worktree_default ? 'supported (default on)' : 'supported'}</dd>
+        <dt>base branch</dt><dd class="mono">${esc(proj.base_branch || "(current HEAD)")}</dd>
         <dt>runs</dt><dd>${proj.runs}${proj.last_at ? ` · last ${timeago(proj.last_at)}` : ""}</dd>
       </dl>
       <div class="actions"><button id="newTaskBtn" class="primary">New task</button></div>
@@ -470,6 +472,13 @@ function openSubmit(project) {
     dir.disabled = false;
     populateProjectPicker();
   }
+  const bb = $("#fBaseBranch");
+  if (bb) bb.value = project?.base_branch || "";
+  const wt = $("#fWorktree");
+  if (wt) {
+    if (project) { wt.checked = !!project.worktree_default; wt.disabled = project.worktree_supported === false; }
+    else { wt.checked = false; wt.disabled = false; }
+  }
   modal.showModal();
   $("#fTask").focus();
 }
@@ -492,6 +501,7 @@ $("#submitForm").onsubmit = async (e) => {
   const body = {
     task: $("#fTask").value,
     workspace_dir: state.submitProject ? state.submitProject.path : $("#fDir").value,
+    base_branch: ($("#fBaseBranch")?.value || "").trim(),
     max_iterations: parseInt($("#fIters").value || "3", 10),
     allow_push: $("#fPush").checked,
     open_pr: $("#fOpenPr").checked,

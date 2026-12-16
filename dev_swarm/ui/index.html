@@ -23,6 +23,7 @@
     <label>Task <input id="fTask" size="50" placeholder="What should the swarm do?" required></label>
     <label id="projectPickWrap">Project <select id="fProject"><option value="">Custom path…</option></select></label>
     <label>Workspace <input id="fDir" size="50" placeholder="/path/to/repo" required></label>
+    <label>Base branch (optional) <input id="fBaseBranch" size="30" placeholder="e.g. main — blank = current branch"></label>
     <p id="projectChip" hidden><span class="pill ok" id="projectChipName"></span> <span class="mono muted" id="projectChipPath"></span></p>
     <label>Max iterations <input id="fIters" type="number" value="3" min="0" max="10"></label>
     <label class="row"><input id="fPush" type="checkbox"> push task branch</label>

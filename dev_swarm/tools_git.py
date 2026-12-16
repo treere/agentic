@@ -119,15 +119,24 @@ def create_pr(ws: Workspace, branch: str, title: str, body: str = "") -> str:
         return (proc.stdout or "").strip().splitlines()[-1] if proc.stdout.strip() else ""
 
 
-def worktree_add(ws: Workspace, branch: str, path: str | "PathLike[str]") -> None:  # type: ignore[type-arg]
-    """Create a linked worktree at *path* on a fresh *branch* from HEAD."""
-    from pathlib import Path as _P
+def branch_exists(ws: Workspace, name: str) -> bool:
+    return _git(ws, "rev-parse", "--verify", f"refs/heads/{name}").returncode == 0
 
-    with span("tool.git_worktree_add", branch=branch, path=str(path)):
-        proc = _git(ws, "worktree", "add", "-b", branch, str(path), "HEAD")
+
+def checkout_branch(ws: Workspace, name: str) -> None:
+    with span("tool.git_checkout", branch=name):
+        proc = _git(ws, "checkout", name)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout).strip()[:500] or f"cannot checkout {name}")
+
+
+def worktree_add(ws: Workspace, branch: str, path: str, start_point: str = "HEAD") -> None:
+    """Create a linked worktree at *path* on a fresh *branch* from *start_point*."""
+    with span("tool.git_worktree_add", branch=branch, path=path, start_point=start_point):
+        proc = _git(ws, "worktree", "add", "-b", branch, path, start_point)
         if proc.returncode != 0:
             raise RuntimeError((proc.stderr or proc.stdout).strip()[:500] or "worktree add failed")
-        _ = _P(str(path))
+        return
 
 
 def worktree_remove(ws: Workspace, path: str) -> None:

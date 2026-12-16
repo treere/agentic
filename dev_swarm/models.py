@@ -35,6 +35,7 @@ class RunConfig(BaseModel):
     allow_push: bool = False
     open_pr: bool = False
     worktree: bool = False
+    base_branch: str = ""
     model: str | None = None  # pydantic-ai model string, e.g. "openai:gpt-4o-mini" or "openai-codex:..."
     store_dir: str = ".dev_swarm_runs"
 

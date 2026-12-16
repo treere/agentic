@@ -144,15 +144,54 @@ class DoneWhen(BaseModel):
         return [k for k, v in self.model_dump().items() if not v]
 
 
+class ProjectConfig(BaseModel):
+    """Per-project execution preferences declared in the pipeline TOML."""
+
+    worktree_supported: bool = True
+    worktree_default: bool = False
+    base_branch: str = ""
+
+    @field_validator("base_branch")
+    @classmethod
+    def _valid_branch(cls, v: str) -> str:
+        v = (v or "").strip()
+        if v and not __import__("re").fullmatch(r"[A-Za-z0-9][A-Za-z0-9/_.-]*", v):
+            raise ValueError(f"invalid base_branch name: {v!r}")
+        return v
+
+
+def effective_base_branch(requested: str, pipeline: "PipelineConfig") -> str:
+    """Effective starting branch: explicit request wins over the project default."""
+    import re
+
+    eff = (requested or pipeline.project.base_branch or "").strip()
+    if eff and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/_.-]*", eff):
+        raise ValueError(f"invalid base branch name: {eff!r}")
+    return eff
+
+
+def effective_worktree(requested: bool, pipeline: "PipelineConfig") -> bool:
+    """Resolve worktree use: explicit request OR project default; project can forbid."""
+    eff = bool(requested or pipeline.project.worktree_default)
+    if eff and not pipeline.project.worktree_supported:
+        raise ValueError(
+            "project does not support worktrees (worktree_supported=false in pipeline config)"
+        )
+    return eff
+
+
 class PipelineConfig(BaseModel):
     agents: list[AgentDef] = Field(default_factory=list)
     steps: list[StepDef] = Field(default_factory=list)
     done_when: DoneWhen = Field(default_factory=DoneWhen)
     mcp: MCPConfig = Field(default_factory=MCPConfig)
+    project: ProjectConfig = Field(default_factory=ProjectConfig)
     warnings: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_refs(self) -> PipelineConfig:
+        if self.project.worktree_default and not self.project.worktree_supported:
+            raise ValueError("[project] worktree_default=true requires worktree_supported=true")
         names = [a.name for a in self.agents]
         dupes = {n for n in names if names.count(n) > 1}
         if dupes:

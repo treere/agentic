@@ -24,6 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--push", action="store_true", help="Allow push of the task branch (default: commit only).")
     r.add_argument("--open-pr", action="store_true", help="Open a PR after a successful run (requires --push).")
     r.add_argument("--worktree", action="store_true", help="Run in an isolated git worktree (parallel-safe).")
+    r.add_argument("--base-branch", default="", help="Start from this branch (default: project config or current HEAD).")
     r.add_argument("--model", default=None, help="pydantic-ai model string (unset = heuristic fallback).")
     r.add_argument("--store-dir", default=".dev_swarm_runs")
     r.add_argument("--config", default=None, help="Pipeline config file or .devswarm/ dir (default: auto-discover, else built-in).")
@@ -59,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--push", action="store_true")
     b.add_argument("--open-pr", action="store_true")
     b.add_argument("--worktree", action="store_true")
+    b.add_argument("--base-branch", default="")
     b.add_argument("--model", default=None)
 
     w = sub.add_parser("watch", help="Stream a service run's events until it finishes.")
@@ -213,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
             "task": args.task, "workspace_dir": args.dir,
             "max_iterations": args.max_iterations,
             "allow_push": args.push, "open_pr": args.open_pr, "worktree": args.worktree,
+            "base_branch": args.base_branch,
             "model": args.model,
         }).encode()
         try:
@@ -273,6 +276,7 @@ def main(argv: list[str] | None = None) -> int:
         max_iterations=args.max_iterations,
         command_timeout=args.timeout,
         allow_push=args.push, open_pr=args.open_pr, worktree=args.worktree,
+        base_branch=args.base_branch,
         model=args.model,
         store_dir=args.store_dir,
     )

@@ -41,6 +41,7 @@ class SubmitRequest(BaseModel):
     allow_push: bool = False
     open_pr: bool = False
     worktree: bool = False
+    base_branch: str = ""
     model: str | None = None
 
 
@@ -151,6 +152,7 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
             max_iterations=req.max_iterations, max_tokens=req.max_tokens,
             command_timeout=req.command_timeout,
             allow_push=req.allow_push, open_pr=req.open_pr, worktree=req.worktree,
+            base_branch=req.base_branch,
             model=req.model,
         )
         try:
@@ -274,6 +276,21 @@ def _runs_snapshot(store: RunStore, workspace: str | None = None) -> list[dict[s
     return [_present_summary(r) for r in rows]
 
 
+def _worktree_flags(p: Path) -> tuple[bool, bool, str]:
+    """(supported, default) from the project's pipeline [project] section; defaults on errors."""
+    dir_cfg = p / ".devswarm" / "pipeline.toml"
+    file_cfg = p / "devswarm.toml"
+    candidate = (p / ".devswarm") if dir_cfg.is_file() else (file_cfg if file_cfg.is_file() else None)
+    if candidate is None:
+        return True, False, ""
+    try:
+        cfg = load_pipeline(candidate)
+        return (bool(cfg.project.worktree_supported), bool(cfg.project.worktree_default),
+                cfg.project.base_branch or "")
+    except Exception:
+        return True, False, ""
+
+
 def _projects_summary(app: FastAPI, store: RunStore, roots: list[str]) -> list[dict[str, Any]]:
     """Merge scan discoveries (cached paths) with fresh history-derived projects."""
     import time as _time
@@ -308,6 +325,7 @@ def _projects_summary(app: FastAPI, store: RunStore, roots: list[str]) -> list[d
             has_config = False
         runs = by_ws.get(path, [])
         last = runs[0] if runs else None
+        wt_supported, wt_default, wt_base = _worktree_flags(p)
         out.append({
             "id": _project_id(path),
             "name": p.name or path,
@@ -318,6 +336,9 @@ def _projects_summary(app: FastAPI, store: RunStore, roots: list[str]) -> list[d
             "config_source": config_source,
             "runs": len(runs),
             "active": any(r["outcome"] == "RUNNING" for r in runs),
+            "worktree_supported": wt_supported,
+            "worktree_default": wt_default,
+            "base_branch": wt_base,
             "last_outcome": last["outcome"] if last else None,
             "last_at": last["created_at"] if last else None,
         })
