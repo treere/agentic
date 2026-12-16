@@ -89,7 +89,15 @@ HTTP endpoints (same contracts, JSON):
 | `GET` | `/runs` | run summaries, newest first |
 | `GET` | `/runs/{id}` | full record (phases, verdicts, branch/commit) or `404` |
 | `GET` | `/runs/{id}/events` | SSE: replayed + live events, closes at outcome; `404` unknown |
-| `GET` | `/` | dashboard (runs table + detail with phase timeline, live via SSE) |
+| `GET` | `/runs/{id}/diff` | branch diff (stat + patch, truncated) or `404`/`409` |
+| `DELETE` | `/runs/{id}` | cancel an active run (`202` winding down, `404`, `409`) |
+| `GET` | `/` | dashboard + `/styles.css`, `/app.js` (no build, no dependencies) |
+
+The dashboard: top bar with live connection dot, runs view (search, status
+chips, relative times, durations), run detail with phase stepper and
+Overview/Events/Diff tabs (live tail with autoscroll and kind filter, copy
+buttons), submit modal, inline retry/cancel with toasts, dark/light toggle.
+Deep links work (`#/runs/<id>`).
 
 Security notes: `serve` binds localhost by default and has **no auth** — exposing
 `--host 0.0.0.0` is explicitly opt-in and insecure. Same agent safety as the CLI

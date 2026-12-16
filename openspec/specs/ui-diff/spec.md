@@ -19,9 +19,9 @@ The system SHALL expose `GET /runs/{id}/diff` returning per-file stat plus the u
 - **THEN** the service responds `409` with a clear message
 
 ### Requirement: Render the diff in the run detail
-The system SHALL render file stats and the unified diff inside the run detail view.
+The system SHALL render the diff in a dedicated tab with a per-file list (additions/deletions), the unified patch with copy buttons, and a truncation notice when capped.
 
 #### Scenario: User opens diff of a finished run
-- **WHEN** a user expands the diff section of a DONE run
-- **THEN** per-file additions/deletions and the unified patch are displayed
+- **WHEN** a user opens the Diff tab of a DONE run
+- **THEN** per-file additions/deletions and the unified patch are displayed with copy support
 

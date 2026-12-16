@@ -133,7 +133,13 @@ def test_ui_serves_dashboard(tmp_path: Path):
     client = make_client(tmp_path)
     r = client.get("/")
     assert r.status_code == 200 and "text/html" in r.headers["content-type"]
-    assert 'id="runs"' in r.text and "EventSource" in r.text
+    assert "/app.js" in r.text and "/styles.css" in r.text and "EventSource" not in r.text
+    css = client.get("/styles.css")
+    assert css.status_code == 200 and "text/css" in css.headers["content-type"]
+    assert "--bg" in css.text and ".stepper" in css.text
+    js = client.get("/app.js")
+    assert js.status_code == 200 and "javascript" in js.headers["content-type"]
+    assert "EventSource" in js.text and "stepper" in js.text
 
 
 def test_cli_submit_and_watch_e2e(git_repo: Path, tmp_path: Path):

@@ -146,4 +146,8 @@ def test_migrate_old_db(tmp_path: Path):
 def test_ui_has_submit_retry_diff_hooks(tmp_path: Path):
     client = TestClient(create_app(tmp_path / "u.db"))
     html = client.get("/").text
-    assert 'id="submitForm"' in html and "loadDiff" in html and "retry(" in html
+    assert 'id="submitForm"' in html and 'id="submitModal"' in html and 'id="toasts"' in html
+    js = client.get("/app.js").text
+    assert "Retry with same parameters" in js and "Cancel run" in js
+    assert 'data-tab' in js and "showDiff" not in js  # diff is a tab now
+    assert "stepper" in js and "EventSource" in js

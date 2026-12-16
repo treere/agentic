@@ -188,6 +188,14 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
     def index() -> FileResponse:
         return FileResponse(UI_DIR / "index.html")
 
+    @app.get("/styles.css")
+    def styles() -> FileResponse:
+        return FileResponse(UI_DIR / "styles.css", media_type="text/css")
+
+    @app.get("/app.js")
+    def app_js() -> FileResponse:
+        return FileResponse(UI_DIR / "app.js", media_type="application/javascript")
+
     return app
 
 
