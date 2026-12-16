@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from . import tools_cmd, tools_git
 from .agents import coder, integrator, planner, reviewer, tester
 from .agents.base import AgentContext
-from .config import REQUIRED_TOOLS, PipelineConfig, StepDef, load_pipeline
+from .config import REQUIRED_TOOLS, PipelineConfig, StepDef, load_pipeline, resolve_pipeline
 from .models import (
     CodeChange,
     IntegrationResult,
@@ -226,12 +226,13 @@ def _check_done(result: RunResult, pipeline: PipelineConfig, run_ctx: _RunContex
 def run_pipeline(
     task: str, workspace_dir: str, config: RunConfig, pipeline: PipelineConfig,
     run_id: str | None = None, roles: Roles | None = None,
-    cancel: threading.Event | None = None,
+    cancel: threading.Event | None = None, pipeline_source: str = "",
 ) -> RunResult:
     roles = roles or Roles()
     result = RunResult(task=task, workspace_dir=str(workspace_dir))
     if run_id:
         result.run_id = run_id
+    result.pipeline_source = pipeline_source
     result.warnings = list(pipeline.warnings)
     if (waived := pipeline.done_when.waived()):
         result.warnings.append(f"done_when waived: {', '.join(waived)}")
@@ -314,11 +315,13 @@ def run_pipeline(
 def run_orchestration(
     task: str, workspace_dir: str, config: RunConfig, run_id: str | None = None,
     roles: Roles | None = None, pipeline: PipelineConfig | None = None,
-    cancel: threading.Event | None = None,
+    cancel: threading.Event | None = None, pipeline_source: str = "",
 ) -> RunResult:
     if pipeline is None:
-        pipeline = load_pipeline(None)
-    return run_pipeline(task, workspace_dir, config, pipeline, run_id=run_id, roles=roles, cancel=cancel)
+        pipeline, resolved = resolve_pipeline(None, workspace_dir)
+        pipeline_source = pipeline_source or resolved
+    return run_pipeline(task, workspace_dir, config, pipeline, run_id=run_id, roles=roles,
+                        cancel=cancel, pipeline_source=pipeline_source)
 
 
 def _cancelled(result: RunResult, history: list[str]) -> RunResult:

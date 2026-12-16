@@ -164,6 +164,40 @@ dev-swarm validate-config pipeline.toml
 The full default is in `dev_swarm/default_pipeline.toml`. Per-step `retry`
 omitted = bounded by `--max-iterations`; `requires-python >= 3.11` (stdlib `tomllib`).
 
+## Project config: `devswarm.toml` lives in the repo
+
+A pipeline belongs to its project — put it at the repo root and it is picked
+up automatically, no flags needed. Precedence, in order:
+explicit `--config` flag > workspace `devswarm.toml` > built-in default.
+
+```bash
+# Scaffold a commented starter in your repo, then edit it
+dev-swarm init --dir /path/to/repo
+dev-swarm validate-config /path/to/repo/devswarm.toml
+
+# This now uses /path/to/repo/devswarm.toml on its own
+dev-swarm run --task "..." --dir /path/to/repo
+```
+
+A service serves many projects at once: the pipeline is resolved per submit
+from the target workspace and snapshotted for the run (mid-run edits don't
+affect it). `serve --config file.toml` keeps its override meaning for all
+submits. The run record shows which pipeline was used
+(`explicit:…` / `project:…` / `default`), visible in the dashboard detail.
+
+### Different model per step
+
+Any agent step accepts `model`; precedence is step > agent > run:
+
+```toml
+[[steps]]
+name = "review"
+uses = "agent.reviewer"
+model = "openai-codex:gpt-5.6-luna"   # strong model only where it matters
+```
+
+No model anywhere = heuristic fallback, as before.
+
 Programmatic use:
 
 ```python

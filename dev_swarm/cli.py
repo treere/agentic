@@ -42,6 +42,10 @@ def build_parser() -> argparse.ArgumentParser:
     g = sub.add_parser("validate-config", help="Check a TOML pipeline config file without running anything.")
     g.add_argument("file")
 
+    n = sub.add_parser("init", help="Scaffold a commented devswarm.toml in a workspace.")
+    n.add_argument("--dir", required=True, help="Target git repository directory.")
+    n.add_argument("--force", action="store_true", help="Overwrite an existing devswarm.toml.")
+
     b = sub.add_parser("submit", help="Submit a task to a running service (returns immediately).")
     b.add_argument("--task", required=True)
     b.add_argument("--dir", required=True)
@@ -82,6 +86,33 @@ def main(argv: list[str] | None = None) -> int:
         print(f"valid: {len(cfg.agents)} agents, {len(cfg.steps)} steps, done_when={cfg.done_when.model_dump()}")
         for w in cfg.warnings:
             print(f"warning: {w}")
+        return 0
+    if args.cmd == "init":
+        from .config import PROJECT_FILENAME
+
+        ws = Path(args.dir).expanduser()
+        if not ws.is_dir():
+            print(f"invalid workspace: {args.dir} (does not exist)", file=sys.stderr)
+            return 2
+        if not (ws / ".git").exists():
+            print(f"invalid workspace: {args.dir} (not a git repository)", file=sys.stderr)
+            return 2
+        dest = ws / PROJECT_FILENAME
+        if dest.exists() and not args.force:
+            print(f"refusing to overwrite existing {dest} (use --force)", file=sys.stderr)
+            return 1
+        from importlib import resources
+
+        default = (resources.files("dev_swarm") / "default_pipeline.toml").read_text()
+        header = (
+            "# devswarm.toml — this project's team and pipeline.\n"
+            "# Used automatically: explicit --config flag > this file > built-in default.\n"
+            "# Check it with: dev-swarm validate-config devswarm.toml\n"
+            "# Per-agent-step model override example:\n"
+            '#   [[steps]]\n#   name = "review"\n#   uses = "agent.reviewer"\n#   model = "openai-codex:gpt-5.6-luna"\n\n'
+        )
+        dest.write_text(header + default)
+        print(f"wrote {dest}")
         return 0
     if args.cmd == "submit":
         if not Path(args.dir).expanduser().is_dir():
@@ -141,13 +172,13 @@ def main(argv: list[str] | None = None) -> int:
         store_dir=args.store_dir,
     )
     try:
-        from .config import load_pipeline
+        from .config import resolve_pipeline
 
-        pipeline = load_pipeline(args.config)
+        pipeline, source = resolve_pipeline(args.config, str(ws))
     except (ValueError, OSError) as exc:
         print(f"invalid config: {exc}", file=sys.stderr)
         return 2
-    res = run_task(args.task, str(ws), config, pipeline=pipeline)
+    res = run_task(args.task, str(ws), config, pipeline=pipeline, pipeline_source=source)
     print(f"run {res.run_id}: {res.outcome} (iterations={res.iterations})")
     print(f"phases: {' -> '.join(res.phase_history)}")
     if res.integration and res.integration.branch:

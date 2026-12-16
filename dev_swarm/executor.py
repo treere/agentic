@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .api import run_task
-from .config import PipelineConfig
+from .config import PipelineConfig, resolve_pipeline
 from .models import RunConfig
 from .observability import event
 from .orchestrator import Roles, WorkspaceBusyError
@@ -17,9 +17,11 @@ from .workspace import Workspace
 
 
 class Executor:
-    def __init__(self, store: RunStore, pool_size: int = 4, pipeline: PipelineConfig | None = None):
+    def __init__(self, store: RunStore, pool_size: int = 4, pipeline: PipelineConfig | None = None,
+                 pipeline_source: str = "default"):
         self.store = store
         self.pipeline = pipeline
+        self.pipeline_source = pipeline_source
         self._pool = ThreadPoolExecutor(max_workers=pool_size, thread_name_prefix="swarm")
         self._tokens: dict[str, threading.Event] = {}
         self._active: dict[str, str] = {}  # resolved workspace root -> run_id
@@ -37,16 +39,25 @@ class Executor:
         key = str(ws.root)
         run_id = uuid4().hex[:12]
         token = threading.Event()
+        if pipeline is not None:
+            pipe, source = pipeline, "explicit:provided"
+        elif self.pipeline is not None:
+            pipe, source = self.pipeline, self.pipeline_source
+        else:
+            # Per-submit discovery: explicit flag handled by callers, else
+            # workspace devswarm.toml, else built-in default. Broken project
+            # files raise ValueError naming the file (mapped to 422 upstream).
+            pipe, source = resolve_pipeline(None, key)
         with self._lock:
             if key in self._active:
                 raise WorkspaceBusyError(f"workspace busy: {key}")
             self._active[key] = run_id
             self._tokens[run_id] = token
-            self.store.create_run(run_id, task, key)
+            self.store.create_run(run_id, task, key, pipeline_source=source)
             if request is not None:
-                self.store.save_request(run_id, request)
+                self.store.save_request(run_id, {**request, "pipeline_source": source})
             fut = self._pool.submit(self._run, run_id, task, key, config or RunConfig(), roles,
-                                        pipeline or self.pipeline, token)
+                                        pipe, token, source)
             self._futures[run_id] = fut
         event(run_id, "submitted", workspace=key)
         return run_id
@@ -75,10 +86,10 @@ class Executor:
 
     def _run(self, run_id: str, task: str, workspace_dir: str, config: RunConfig,
                roles: Roles | None, pipeline: PipelineConfig | None,
-               cancel: threading.Event) -> None:
+               cancel: threading.Event, pipeline_source: str = "") -> None:
         try:
             result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id,
-                              pipeline=pipeline, cancel=cancel)
+                              pipeline=pipeline, cancel=cancel, pipeline_source=pipeline_source)
             self.store.save_result(result)
         except Exception as exc:  # never let the thread die silently
             self.store.append_event(run_id, "failed", {"error": str(exc)[:300]})

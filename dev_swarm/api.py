@@ -10,17 +10,22 @@ from uuid import uuid4
 from .models import RunConfig, RunResult
 from .observability import event
 from .orchestrator import Roles, run_orchestration
-from .config import PipelineConfig
+from .config import PipelineConfig, resolve_pipeline
 
 
 def run_task(
     task: str, workspace_dir: str, config: RunConfig | None = None,
     roles: Roles | None = None, run_id: str | None = None,
     pipeline: PipelineConfig | None = None, cancel: threading.Event | None = None,
+    pipeline_source: str = "",
 ) -> RunResult:
     config = config or RunConfig()
+    if pipeline is None:
+        pipeline, resolved = resolve_pipeline(None, workspace_dir)
+        pipeline_source = pipeline_source or resolved
     result = run_orchestration(task, workspace_dir, config, run_id=run_id or uuid4().hex[:12],
-                               roles=roles, pipeline=pipeline, cancel=cancel)
+                               roles=roles, pipeline=pipeline, cancel=cancel,
+                               pipeline_source=pipeline_source or "explicit:provided")
     event(result.run_id, "result", outcome=result.outcome)
     _persist(result, config.store_dir)
     return result

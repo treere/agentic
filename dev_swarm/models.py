@@ -85,6 +85,7 @@ class RunResult(BaseModel):
     integration: IntegrationResult | None = None
     error: str = ""
     warnings: list[str] = Field(default_factory=list)
+    pipeline_source: str = ""
     finished_at: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )

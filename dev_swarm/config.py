@@ -87,6 +87,7 @@ class StepDef(BaseModel):
     phase: str = ""
     argv: list[str] = Field(default_factory=list)
     message: str = ""
+    model: str | None = None
     retry: int | None = None
     retry_from: str | None = None
     verify: bool = False
@@ -155,6 +156,32 @@ def _default_text() -> str:
     from importlib import resources
 
     return (resources.files("dev_swarm") / "default_pipeline.toml").read_text()
+
+
+PROJECT_FILENAME = "devswarm.toml"
+
+
+def resolve_pipeline(
+    explicit: str | Path | None, workspace_dir: str | Path | None = None,
+) -> tuple[PipelineConfig, str]:
+    """Resolve which pipeline to run. Precedence: flag > workspace file > default.
+
+    Returns (config, source) with source like `explicit:<path>`, `project:<path>`
+    or `default`. Raises ValueError (naming the file) for broken configs.
+    """
+    if explicit:
+        path = str(Path(explicit).expanduser())
+        return load_pipeline(path, source=path), f"explicit:{path}"
+    if workspace_dir is not None:
+        try:
+            root = Path(workspace_dir).expanduser().resolve()
+        except Exception:
+            root = None
+        if root is not None:
+            candidate = root / PROJECT_FILENAME
+            if candidate.is_file():
+                return load_pipeline(candidate, source=str(candidate)), f"project:{candidate}"
+    return load_pipeline(None), "default"
 
 
 def load_pipeline(path: str | Path | None, source: str = "<config>") -> PipelineConfig:

@@ -18,6 +18,14 @@ The system SHALL load an ordered step list from the TOML config where each step 
 - **WHEN** a step uses `agent.<name>` with no matching agent definition
 - **THEN** config loading fails with an error naming the step and the missing agent
 
+#### Scenario: Agent step declares its own model
+- **WHEN** an agent step sets `model`
+- **THEN** that step's model call uses it, overriding the agent definition's model and the run-level model
+
+#### Scenario: Project file is discovered automatically
+- **WHEN** a workspace contains `devswarm.toml` and no explicit config is given
+- **THEN** loading resolves to the project file per the flag > project file > default precedence
+
 ### Requirement: Enforce an explicit definition of done
 The system SHALL evaluate a `done_when` condition block (plan present, verification passed, approval recorded, commit created) at pipeline end, and SHALL mark the run DONE only when it holds.
 

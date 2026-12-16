@@ -57,7 +57,7 @@ async function show(runId, follow = true) {
   const d = document.getElementById('detail');
   const tl = (r.phase_history || []).join(' → ');
   d.innerHTML = `<h2 class="mono">${r.run_id} <span class="${r.outcome}">${r.outcome}</span></h2>
-    <p><b>task:</b> ${esc(r.task)}<br><b>workspace:</b> <span class="mono">${esc(r.workspace_dir)}</span></p>
+    <p><b>task:</b> ${esc(r.task)}<br><b>workspace:</b> <span class="mono">${esc(r.workspace_dir)}</span><br><b>pipeline:</b> <span class="mono">${esc(r.pipeline_source || 'default')}</span></p>
     <p><b>timeline:</b> <span class="mono">${esc(tl)}</span></p>
     <p><b>plan:</b> ${esc((r.plan && r.plan.summary) || '—')}</p>
     <p><b>test:</b> ${r.test_report ? (r.test_report.passed ? 'passed' : 'failed') + ' — ' + esc((r.test_report.error || r.test_report.command || '').slice(0,200)) : '—'}</p>

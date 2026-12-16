@@ -28,7 +28,10 @@ class AgentContext:
 
 
 def resolve_model(ctx: AgentContext) -> str | None:
-    """Agent-level model wins over the run-level one."""
+    """Effective model: step override wins over agent definition wins over run-level."""
+    step = getattr(ctx, "step", None)
+    if step is not None and getattr(step, "model", None):
+        return step.model
     agent_def = getattr(ctx, "agent_def", None)
     if agent_def is not None and agent_def.model:
         return agent_def.model

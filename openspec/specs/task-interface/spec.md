@@ -18,6 +18,14 @@ The system SHALL provide a CLI command to start a run by specifying a task descr
 - **WHEN** a user invokes the submit command with `--task`, `--dir`, and `--server`
 - **THEN** the CLI posts the task to the service, prints the returned run id immediately, and exits without waiting for completion
 
+#### Scenario: Project file is used without flags
+- **WHEN** a user invokes run without `--config` on a workspace containing `devswarm.toml`
+- **THEN** the run executes the project file's pipeline
+
+#### Scenario: Explicit config overrides discovery
+- **WHEN** a user invokes run with `--config` on a workspace containing `devswarm.toml`
+- **THEN** the run executes the explicit file, ignoring the project file
+
 ### Requirement: Inspect run status and result
 The system SHALL expose run status and final result (outcome, phase, summary, branch/commit when present) through the CLI.
 
@@ -38,4 +46,15 @@ The system SHALL provide a CLI watch command that streams a service run's events
 #### Scenario: User watches a running run
 - **WHEN** a user invokes watch with a known run id and reachable server
 - **THEN** the CLI prints phase transitions and verdicts live and exits with status 0 on DONE and non-zero on FAILED
+
+### Requirement: Scaffold a project config with init
+The system SHALL provide an `init` command writing a commented starter `devswarm.toml` into a workspace, refusing to overwrite without `--force`.
+
+#### Scenario: User initializes a project
+- **WHEN** a user runs init on a workspace without `devswarm.toml`
+- **THEN** the starter file is created and passes validation
+
+#### Scenario: Init protects existing files
+- **WHEN** a user runs init on a workspace that already has `devswarm.toml` without `--force`
+- **THEN** the command fails without modifying the file
 

@@ -39,7 +39,7 @@ class RunStore:
                     iterations INTEGER NOT NULL DEFAULT 0, phase_history TEXT NOT NULL DEFAULT '[]',
                     plan TEXT, test_report TEXT, review TEXT, integration TEXT,
                     error TEXT NOT NULL DEFAULT '', truncated INTEGER NOT NULL DEFAULT 0,
-                    request TEXT,
+                    request TEXT, pipeline_source TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL, finished_at TEXT)"""
             )
             conn.execute(
@@ -56,13 +56,16 @@ class RunStore:
             cols = [r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()]
             if "request" not in cols:
                 conn.execute("ALTER TABLE runs ADD COLUMN request TEXT")
+            if "pipeline_source" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN pipeline_source TEXT NOT NULL DEFAULT ''")
 
     # -- runs ------------------------------------------------------------
-    def create_run(self, run_id: str, task: str, workspace_dir: str) -> None:
+    def create_run(self, run_id: str, task: str, workspace_dir: str,
+                     pipeline_source: str = "") -> None:
         with self._connect() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO runs(run_id, task, workspace_dir, created_at) VALUES(?,?,?,?)",
-                (run_id, task, workspace_dir, _now()),
+                "INSERT OR IGNORE INTO runs(run_id, task, workspace_dir, created_at, pipeline_source) VALUES(?,?,?,?,?)",
+                (run_id, task, workspace_dir, _now(), pipeline_source),
             )
 
     def update_run(self, run_id: str, fields: dict[str, Any]) -> None:

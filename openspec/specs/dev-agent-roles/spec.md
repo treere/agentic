@@ -18,6 +18,10 @@ The system SHALL implement distinct pydantic-ai agents for planning, coding, tes
 - **WHEN** an agent definition provides a purpose and system prompt
 - **THEN** the agent uses them for its model call while keeping its role's typed output contract and tool allowlist
 
+#### Scenario: Agent runs with the effective model from the precedence chain
+- **WHEN** a step, agent definition, and run-level model are set
+- **THEN** the agent's model call uses the step's model first, else the agent definition's, else the run-level model
+
 ### Requirement: Role responsibilities are separated
 The system SHALL constrain each agent to role-appropriate tools and responsibilities.
 

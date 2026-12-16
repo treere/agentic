@@ -66,16 +66,24 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
     global _current_store
     store = RunStore(store_path)
     _current_store = store
-    try:
-        pipeline = load_pipeline(config_path)
-    except ValueError as exc:
-        raise RuntimeError(f"invalid pipeline config: {exc}") from exc
+    # No config_path -> pipeline=None: resolved per submit (workspace file or default).
+    pipeline = None
+    source = "default"
+    if config_path:
+        try:
+            pipeline = load_pipeline(config_path, source=config_path)
+        except ValueError as exc:
+            raise RuntimeError(f"invalid pipeline config: {exc}") from exc
+        source = f"explicit:{config_path}"
     roots = [str(Path(r).expanduser().resolve()) for r in (allowed_roots or [])]
     if roots:
         print(f"workspace allowlist: {', '.join(roots)}")
     else:
         print("WARNING: no --allowed-root configured; POST /runs accepts any local path")
-    executor = Executor(store, pool_size=pool_size, pipeline=pipeline)
+    if config_path:
+        print(f"server pipeline override: {config_path} (wins over workspace devswarm.toml)")
+    executor = Executor(store, pool_size=pool_size, pipeline=pipeline,
+                        pipeline_source=source)
     app = FastAPI(title="dev-swarm", version="0.1.0")
     app.state.executor = executor
     app.state.store = store
@@ -102,6 +110,9 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
             run_id = executor.submit(req.task, str(ws.root), config, request=req.model_dump())
         except WorkspaceBusyError as exc:
             raise HTTPException(409, str(exc))
+        except ValueError as exc:
+            # broken workspace devswarm.toml (path + reason in message)
+            raise HTTPException(422, str(exc))
         return {"run_id": run_id}
 
     @app.post("/runs/{run_id}/retry", status_code=202)
