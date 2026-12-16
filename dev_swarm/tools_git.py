@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 
 from .observability import span
@@ -77,6 +78,87 @@ def push(ws: Workspace, branch: str, *, allow_push: bool) -> None:
 def task_branch_name(run_id: str, task: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", task.lower()).strip("-")[:30] or "task"
     return f"agent/{run_id}-{slug}"
+
+
+def has_remote(ws: Workspace, name: str = "origin") -> bool:
+    return _git(ws, "remote", "get-url", name).returncode == 0
+
+
+def _run_cli(argv: list[str], ws: Workspace, timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(argv, cwd=str(ws.root), capture_output=True, text=True, timeout=timeout)
+
+
+def find_pr_cli() -> tuple[str, str] | None:
+    """(executable, kind) for PR creation: gh preferred, glab fallback."""
+    if shutil.which("gh"):
+        return "gh", "gh"
+    if shutil.which("glab"):
+        return "glab", "glab"
+    return None
+
+
+def create_pr(ws: Workspace, branch: str, title: str, body: str = "") -> str:
+    """Open a PR/MR for *branch* via gh/glab. Returns the PR URL. Raises RuntimeError."""
+    found = find_pr_cli()
+    if found is None:
+        raise RuntimeError("no PR CLI found (install gh or glab)")
+    exe, kind = found
+    with span("tool.git_pr_create", branch=branch, cli=exe):
+        if kind == "gh":
+            argv = [exe, "pr", "create", "--title", title, "--head", branch]
+            argv += ["--body", body] if body.strip() else ["--fill"]
+        else:
+            argv = [exe, "mr", "create", "--title", title, "--source-branch", branch,
+                    "--description", body or title, "--yes"]
+        proc = _run_cli(argv, ws)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout).strip()[:500] or f"{exe} failed")
+        for token in (proc.stdout or "").split():
+            if token.startswith("http"):
+                return token.strip()
+        return (proc.stdout or "").strip().splitlines()[-1] if proc.stdout.strip() else ""
+
+
+def worktree_add(ws: Workspace, branch: str, path: str | "PathLike[str]") -> None:  # type: ignore[type-arg]
+    """Create a linked worktree at *path* on a fresh *branch* from HEAD."""
+    from pathlib import Path as _P
+
+    with span("tool.git_worktree_add", branch=branch, path=str(path)):
+        proc = _git(ws, "worktree", "add", "-b", branch, str(path), "HEAD")
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout).strip()[:500] or "worktree add failed")
+        _ = _P(str(path))
+
+
+def worktree_remove(ws: Workspace, path: str) -> None:
+    """Remove a linked worktree (force: failed runs may leave it dirty)."""
+    with span("tool.git_worktree_remove", path=path):
+        proc = _git(ws, "worktree", "remove", "--force", path)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout).strip()[:500] or "worktree remove failed")
+
+
+def list_agent_branches(ws: Workspace, merged_only: bool = True) -> list[str]:
+    """Local `agent/*` branches, optionally only those merged into HEAD."""
+    args = ["branch", "--list", "agent/*"]
+    if merged_only:
+        args = ["branch", "--merged", "HEAD", "--list", "agent/*"]
+    proc = _git(ws, *args)
+    if proc.returncode != 0:
+        return []
+    out = []
+    for line in proc.stdout.splitlines():
+        name = line.strip().lstrip("*").strip()
+        if name.startswith("agent/"):
+            out.append(name)
+    return sorted(out)
+
+
+def delete_branch(ws: Workspace, name: str) -> None:
+    with span("tool.git_branch_delete", branch=name):
+        proc = _git(ws, "branch", "-D", name)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout).strip() or f"cannot delete {name}")
 
 
 def diff_has_deletions(ws: Workspace, paths: list[str]) -> bool:

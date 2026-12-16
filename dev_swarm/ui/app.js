@@ -274,7 +274,7 @@ async function showRun(runId, follow) {
         <dt>workspace</dt>${wsCell}
         <dt>pipeline</dt><dd class="mono">${esc(r.pipeline_source || "default")}</dd>
         <dt>age / took</dt><dd>${timeago(r.created_at)} / ${duration(r.created_at, r.finished_at)} (${r.iterations} iters)</dd>
-        ${r.integration?.branch ? `<dt>branch</dt><dd class="mono">${esc(r.integration.branch)} @ ${esc((r.integration.commit || "").slice(0, 12))} pushed=${r.integration.pushed} <button class="copy" id="copyBranch">⧉</button></dd>` : ""}
+        ${r.integration?.branch ? `<dt>branch</dt><dd class="mono">${esc(r.integration.branch)} @ ${esc((r.integration.commit || "").slice(0, 12))} pushed=${r.integration.pushed}${r.integration.pr_url ? ` · <a href="${esc(r.integration.pr_url)}" target="_blank" rel="noopener">PR</a>` : ""} <button class="copy" id="copyBranch">⧉</button></dd>` : ""}
         ${r.error ? `<dt>error</dt><dd class="error">${esc(r.error.slice(0, 400))}</dd>` : ""}
       </dl>
       ${stepper(r.phase_history || [], r.outcome)}
@@ -494,6 +494,8 @@ $("#submitForm").onsubmit = async (e) => {
     workspace_dir: state.submitProject ? state.submitProject.path : $("#fDir").value,
     max_iterations: parseInt($("#fIters").value || "3", 10),
     allow_push: $("#fPush").checked,
+    open_pr: $("#fOpenPr").checked,
+    worktree: $("#fWorktree").checked,
   };
   try {
     const { run_id } = await api("/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

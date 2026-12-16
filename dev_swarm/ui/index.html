@@ -26,6 +26,8 @@
     <p id="projectChip" hidden><span class="pill ok" id="projectChipName"></span> <span class="mono muted" id="projectChipPath"></span></p>
     <label>Max iterations <input id="fIters" type="number" value="3" min="0" max="10"></label>
     <label class="row"><input id="fPush" type="checkbox"> push task branch</label>
+    <label class="row"><input id="fOpenPr" type="checkbox"> open PR after run (needs push)</label>
+    <label class="row"><input id="fWorktree" type="checkbox"> run in isolated worktree (parallel-safe)</label>
     <p id="submitErr" class="error"></p>
     <p class="row end"><button type="button" id="cancelSubmit" class="ghost">Cancel</button>
     <button type="submit" class="primary">Submit</button></p>

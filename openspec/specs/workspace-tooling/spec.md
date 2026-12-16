@@ -40,3 +40,14 @@ The system SHALL provide git tools (status, diff, branch, commit, push) that ope
 - **WHEN** integration commits an approved change
 - **THEN** the commit is created on a task-named branch (not the default branch) with a structured message referencing the run/task
 
+### Requirement: Worktree and PR operations
+The system SHALL provide git tools to create/remove a per-run worktree on a named branch and to open a pull request from a task branch via `gh`/`glab` when available, always workspace-bound and never targeting the default branch.
+
+#### Scenario: Worktree lifecycle
+- **WHEN** tooling creates a worktree for a run
+- **THEN** the checkout sits on the task branch and removal leaves the branch and its commits intact
+
+#### Scenario: PR creation refusal cases
+- **WHEN** PR creation is requested without a remote or available CLI
+- **THEN** the tool reports what is missing instead of failing the commit
+

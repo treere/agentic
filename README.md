@@ -157,6 +157,26 @@ are left as-is and reported in the record; the workspace lock is released so a
 corrected retry can start immediately. P1 (submit/retry/diff) came first
 deliberately — cancel needed the execution core, not just the UI.
 
+## Publication: PRs, worktrees, branch cleanup
+
+A finished run commits on its task branch (`agent/<run-id>-<slug>`). To go
+further, at submit time (UI checkboxes or CLI flags):
+
+- `--push` pushes the task branch (never the default branch, by policy).
+- `--open-pr` (needs push) then opens a PR via `gh`/`glab` when available;
+  the PR URL lands on the run record/UI. Tooling failures only warn — the
+  commit always stands.
+- `--worktree` runs in an isolated `git worktree` on the task branch and
+  removes it afterwards, so two runs can work the same repo in parallel
+  without lock contention. Don't mix modes concurrently on one repo.
+
+```bash
+dev-swarm run --task "..." --dir ./repo --push --open-pr
+dev-swarm run --task "..." --dir ./repo --worktree
+dev-swarm cleanup-branches --dir ./repo            # preview stale agent/* branches
+dev-swarm cleanup-branches --dir ./repo --yes      # delete merged ones
+```
+
 ## Pipeline configuration
 
 `run` and `serve` accept `--config pipeline.toml` to reshape the team and the

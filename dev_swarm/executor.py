@@ -56,16 +56,35 @@ class Executor:
             # workspace devswarm.toml, else built-in default. Broken project
             # files raise ValueError naming the file (mapped to 422 upstream).
             pipe, source = resolve_pipeline(None, key)
+        config_eff = config or RunConfig()
+        use_wt = bool(config_eff.worktree)
+        exec_dir = key
+        lock_key = key
         with self._lock:
-            if key in self._active:
+            if not use_wt and key in self._active:
                 raise WorkspaceBusyError(f"workspace busy: {key}")
-            self._active[key] = run_id
+            if use_wt:
+                import tempfile
+                from pathlib import Path as _P
+
+                from . import tools_git
+
+                wt_path = _P(tempfile.gettempdir()) / f"devswarm-{run_id}"
+                branch = tools_git.task_branch_name(run_id, task)
+                try:
+                    tools_git.worktree_add(ws, branch, str(wt_path))
+                except Exception as exc:
+                    raise ValueError(f"cannot create worktree: {exc}") from exc
+                exec_dir = str(wt_path)
+                lock_key = exec_dir
+            self._active[lock_key] = run_id
             self._tokens[run_id] = token
             self.store.create_run(run_id, task, key, pipeline_source=source)
             if request is not None:
                 self.store.save_request(run_id, {**request, "pipeline_source": source})
-            fut = self._pool.submit(self._run, run_id, task, key, config or RunConfig(), roles,
-                                        pipe, token, source, env_snapshot, memory_digest)
+            fut = self._pool.submit(self._run, run_id, task, key, config_eff, roles,
+                                        pipe, token, source, env_snapshot, memory_digest,
+                                        exec_dir, lock_key)
             self._futures[run_id] = fut
         event(run_id, "submitted", workspace=key)
         return run_id
@@ -89,6 +108,8 @@ class Executor:
             max_tokens=stored.get("max_tokens", 0),
             command_timeout=stored.get("command_timeout", 120.0),
             allow_push=stored.get("allow_push", False),
+            open_pr=stored.get("open_pr", False),
+            worktree=stored.get("worktree", False),
             model=stored.get("model"),
         )
         return self.submit(stored["task"], stored["workspace_dir"], config, request=stored)
@@ -96,21 +117,37 @@ class Executor:
     def _run(self, run_id: str, task: str, workspace_dir: str, config: RunConfig,
                roles: Roles | None, pipeline: PipelineConfig | None,
                cancel: threading.Event, pipeline_source: str = "",
-               env_snapshot: dict | None = None, memory_digest: str = "") -> None:
+               env_snapshot: dict | None = None, memory_digest: str = "",
+               exec_dir: str | None = None, lock_key: str | None = None) -> None:
         from .dotenv import scoped_env
 
         try:
             with scoped_env(env_snapshot or {}):
-                result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id,
+                result = run_task(task, exec_dir or workspace_dir, config, roles=roles, run_id=run_id,
                                   pipeline=pipeline, cancel=cancel, pipeline_source=pipeline_source,
                                   memory_digest=memory_digest)
+            if (exec_dir or workspace_dir) != workspace_dir:
+                result.workspace_dir = workspace_dir  # history groups by the repo, not the worktree
             self.store.save_result(result)
         except Exception as exc:  # never let the thread die silently
             self.store.append_event(run_id, "failed", {"error": str(exc)[:300]})
             self.store.update_run(run_id, {"outcome": "FAILED", "phase": "failed", "error": str(exc)[:500]})
         finally:
+            eff = exec_dir or workspace_dir
+            if eff != workspace_dir:
+                try:
+                    from . import tools_git
+                    from .workspace import Workspace as _Ws
+
+                    tools_git.worktree_remove(_Ws(workspace_dir), eff)
+                except Exception as exc:
+                    try:
+                        self.store.append_event(run_id, "worktree_cleanup_failed",
+                                                {"path": eff, "error": str(exc)[:200]})
+                    except Exception:
+                        pass
             with self._lock:
-                self._active.pop(workspace_dir, None)
+                self._active.pop(lock_key or workspace_dir, None)
                 self._futures.pop(run_id, None)
                 self._tokens.pop(run_id, None)
 

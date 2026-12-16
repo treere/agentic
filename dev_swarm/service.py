@@ -39,6 +39,8 @@ class SubmitRequest(BaseModel):
     max_tokens: int = 0
     command_timeout: float = 120.0
     allow_push: bool = False
+    open_pr: bool = False
+    worktree: bool = False
     model: str | None = None
 
 
@@ -148,7 +150,8 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         config = RunConfig(
             max_iterations=req.max_iterations, max_tokens=req.max_tokens,
             command_timeout=req.command_timeout,
-            allow_push=req.allow_push, model=req.model,
+            allow_push=req.allow_push, open_pr=req.open_pr, worktree=req.worktree,
+            model=req.model,
         )
         try:
             run_id = executor.submit(req.task, str(ws.root), config, request=req.model_dump())

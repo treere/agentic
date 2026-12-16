@@ -22,6 +22,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-iterations", type=int, default=3)
     r.add_argument("--timeout", type=float, default=120.0)
     r.add_argument("--push", action="store_true", help="Allow push of the task branch (default: commit only).")
+    r.add_argument("--open-pr", action="store_true", help="Open a PR after a successful run (requires --push).")
+    r.add_argument("--worktree", action="store_true", help="Run in an isolated git worktree (parallel-safe).")
     r.add_argument("--model", default=None, help="pydantic-ai model string (unset = heuristic fallback).")
     r.add_argument("--store-dir", default=".dev_swarm_runs")
     r.add_argument("--config", default=None, help="Pipeline config file or .devswarm/ dir (default: auto-discover, else built-in).")
@@ -55,6 +57,8 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--server", default="http://127.0.0.1:8765")
     b.add_argument("--max-iterations", type=int, default=3)
     b.add_argument("--push", action="store_true")
+    b.add_argument("--open-pr", action="store_true")
+    b.add_argument("--worktree", action="store_true")
     b.add_argument("--model", default=None)
 
     w = sub.add_parser("watch", help="Stream a service run's events until it finishes.")
@@ -87,6 +91,11 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--db", default=".dev_swarm.db")
     pr.add_argument("--older-than", default=None, help="e.g. 30d (required).")
     pr.add_argument("--yes", action="store_true", help="Actually delete (default: preview only).")
+
+    cb = sub.add_parser("cleanup-branches", help="Delete stale local agent/* branches (preview unless --yes).")
+    cb.add_argument("--dir", required=True, help="Target git repository directory.")
+    cb.add_argument("--all-agent", action="store_true", help="Include unmerged agent/* branches too.")
+    cb.add_argument("--yes", action="store_true", help="Actually delete (default: preview only).")
     return p
 
 
@@ -203,7 +212,8 @@ def main(argv: list[str] | None = None) -> int:
         body = json.dumps({
             "task": args.task, "workspace_dir": args.dir,
             "max_iterations": args.max_iterations,
-            "allow_push": args.push, "model": args.model,
+            "allow_push": args.push, "open_pr": args.open_pr, "worktree": args.worktree,
+            "model": args.model,
         }).encode()
         try:
             req = urllib.request.Request(
@@ -231,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_stats(args)
     if args.cmd == "prune":
         return _cmd_prune(args)
+    if args.cmd == "cleanup-branches":
+        return _cmd_cleanup_branches(args)
     if args.cmd == "status":
         try:
             res = load_run(args.run_id, args.store_dir)
@@ -260,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     config = RunConfig(
         max_iterations=args.max_iterations,
         command_timeout=args.timeout,
-        allow_push=args.push,
+        allow_push=args.push, open_pr=args.open_pr, worktree=args.worktree,
         model=args.model,
         store_dir=args.store_dir,
     )
@@ -552,6 +564,34 @@ def _cmd_prune(args) -> int:
         return 0
     n_runs, n_evs = store.delete_runs_older_than(cutoff)
     print(f"deleted {n_runs} runs and {n_evs} events older than {args.older_than}")
+    return 0
+
+
+def _cmd_cleanup_branches(args) -> int:
+    from . import tools_git
+    from .workspace import Workspace
+
+    ws_path = Path(args.dir).expanduser()
+    if not ws_path.is_dir() or not (ws_path / ".git").exists():
+        print(f"invalid workspace: {args.dir} (not a git repository)", file=sys.stderr)
+        return 2
+    ws = Workspace(str(ws_path))
+    branches = tools_git.list_agent_branches(ws, merged_only=not args.all_agent)
+    if not branches:
+        print("no stale agent/* branches")
+        return 0
+    for b in branches:
+        print(f"  {b}")
+    if not args.yes:
+        print(f"would delete {len(branches)} branches; re-run with --yes to delete")
+        return 0
+    for b in branches:
+        try:
+            tools_git.delete_branch(ws, b)
+            print(f"deleted {b}")
+        except Exception as exc:
+            print(f"failed {b}: {exc}", file=sys.stderr)
+            return 1
     return 0
 
 

@@ -33,6 +33,8 @@ class RunConfig(BaseModel):
     max_tokens: int = 0  # 0 = unlimited; cumulative known usage stops the run
     command_timeout: float = 120.0
     allow_push: bool = False
+    open_pr: bool = False
+    worktree: bool = False
     model: str | None = None  # pydantic-ai model string, e.g. "openai:gpt-4o-mini" or "openai-codex:..."
     store_dir: str = ".dev_swarm_runs"
 
@@ -69,6 +71,7 @@ class IntegrationResult(BaseModel):
     branch: str = ""
     commit: str = ""
     pushed: bool = False
+    pr_url: str = ""
     error: str = ""
 
 
