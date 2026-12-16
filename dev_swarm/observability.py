@@ -17,6 +17,13 @@ _SECRET_PATTERNS = [
 ]
 
 _configured_secrets: list[str] = []
+_event_sinks: list[object] = []
+
+
+def add_event_sink(fn: object) -> None:
+    """Register a callable(run_id, kind, payload_dict). Never breaks the run."""
+    if fn not in _event_sinks:
+        _event_sinks.append(fn)
 
 
 def add_secret(value: str) -> None:
@@ -77,6 +84,11 @@ def event(run_id: str, kind: str, **fields: object) -> None:
     safe = {k: redact(str(v)) for k, v in fields.items()}
     lf = _logfire()
     payload = {"run_id": run_id, "kind": kind, **safe}
+    for sink in list(_event_sinks):
+        try:
+            sink(run_id, kind, dict(payload))  # type: ignore[operator]
+        except Exception:
+            pass
     if lf is not None:
         try:
             lf.info("run_event", **payload)

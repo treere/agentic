@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import urllib.request
 from pathlib import Path
 
 from .api import load_run, run_task
@@ -35,11 +37,65 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("status", help="Show a recorded run result.")
     s.add_argument("run_id")
     s.add_argument("--store-dir", default=".dev_swarm_runs")
+
+    v = sub.add_parser("serve", help="Start the HTTP service + web UI.")
+    v.add_argument("--host", default="127.0.0.1")
+    v.add_argument("--port", type=int, default=8765)
+    v.add_argument("--db", default=".dev_swarm.db", help="SQLite store path.")
+    v.add_argument("--workers", type=int, default=4)
+
+    b = sub.add_parser("submit", help="Submit a task to a running service (returns immediately).")
+    b.add_argument("--task", required=True)
+    b.add_argument("--dir", required=True)
+    b.add_argument("--server", default="http://127.0.0.1:8765")
+    b.add_argument("--verify-cmd", action="append", default=[])
+    b.add_argument("--max-iterations", type=int, default=3)
+    b.add_argument("--push", action="store_true")
+    b.add_argument("--model", default=None)
+
+    w = sub.add_parser("watch", help="Stream a service run's events until it finishes.")
+    w.add_argument("run_id")
+    w.add_argument("--server", default="http://127.0.0.1:8765")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.cmd == "serve":
+        import uvicorn  # type: ignore
+
+        from .service import create_app
+
+        print(f"serving dev-swarm on http://{args.host}:{args.port} (db={args.db})")
+        uvicorn.run(create_app(args.db), host=args.host, port=args.port, log_level="info")
+        return 0
+    if args.cmd == "submit":
+        if not Path(args.dir).expanduser().is_dir():
+            print(f"invalid workspace: {args.dir} (does not exist)", file=sys.stderr)
+            return 2
+        body = json.dumps({
+            "task": args.task, "workspace_dir": args.dir,
+            "verify_commands": args.verify_cmd, "max_iterations": args.max_iterations,
+            "allow_push": args.push, "model": args.model,
+        }).encode()
+        try:
+            req = urllib.request.Request(
+                f"{args.server}/runs", data=body,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                run_id = json.load(resp)["run_id"]
+        except urllib.error.HTTPError as exc:
+            print(f"submit failed ({exc.code}): {exc.read().decode()[:300]}", file=sys.stderr)
+            return 1
+        except OSError as exc:
+            print(f"cannot reach server {args.server}: {exc}", file=sys.stderr)
+            return 1
+        print(f"submitted run {run_id}")
+        return 0
+    if args.cmd == "watch":
+        outcome = _watch(args.server.rstrip("/"), args.run_id)
+        return 0 if outcome == "DONE" else 1
     if args.cmd == "status":
         try:
             res = load_run(args.run_id, args.store_dir)
@@ -79,6 +135,31 @@ def main(argv: list[str] | None = None) -> int:
     if res.error:
         print(f"error: {res.error}", file=sys.stderr)
     return 0 if res.outcome == "DONE" else 1
+
+
+def _watch(server: str, run_id: str) -> str:
+    """Stream SSE events to the terminal; return the final outcome."""
+    import urllib.error
+
+    url = f"{server}/runs/{run_id}/events"
+    try:
+        with urllib.request.urlopen(url, timeout=None) as resp:
+            for raw in resp:
+                line = raw.decode(errors="replace").strip()
+                if line.startswith("data: ") and line != "data: {}":
+                    print(line[len("data: "):], flush=True)
+    except urllib.error.HTTPError as exc:
+        print(f"watch failed ({exc.code})", file=sys.stderr)
+        return "FAILED"
+    except OSError as exc:
+        print(f"connection lost: {exc}", file=sys.stderr)
+    try:
+        with urllib.request.urlopen(f"{server}/runs/{run_id}", timeout=15) as resp:
+            final = json.load(resp)
+            print(f"run {run_id}: {final['outcome']}")
+            return str(final["outcome"])
+    except Exception:
+        return "FAILED"
 
 
 if __name__ == "__main__":

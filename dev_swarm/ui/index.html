@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dev-swarm</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #ddd; font-size: .9rem; }
+  tr[data-run]:hover { background: #f5f5f5; cursor: pointer; }
+  .DONE { color: green; } .FAILED, .INTERRUPTED { color: crimson; } .RUNNING { color: #a60; }
+  #detail { margin-top: 2rem; border-top: 2px solid #333; padding-top: 1rem; }
+  pre { background: #f6f6f6; padding: .6rem; overflow: auto; font-size: .8rem; }
+  .mono { font-family: monospace; }
+</style>
+</head>
+<body>
+<h1>dev-swarm</h1>
+<table id="runs"><thead><tr><th>run</th><th>task</th><th>outcome</th><th>phase</th><th>iters</th></tr></thead>
+<tbody></tbody></table>
+<div id="detail"><em>Select a run to inspect it.</em></div>
+<script>
+let current = null, source = null, poller = null;
+
+async function refresh() {
+  const res = await fetch('/runs');
+  const runs = await res.json();
+  const tb = document.querySelector('#runs tbody');
+  tb.innerHTML = '';
+  for (const r of runs) {
+    const tr = document.createElement('tr');
+    tr.dataset.run = r.run_id;
+    tr.innerHTML = `<td class="mono">${r.run_id}</td><td>${esc(r.task.slice(0,60))}</td>` +
+      `<td class="${r.outcome}">${r.outcome}</td><td>${r.phase}</td><td>${r.iterations}</td>`;
+    tr.onclick = () => select(r.run_id);
+    tb.appendChild(tr);
+  }
+  if (current) show(current, false);
+}
+
+async function show(runId, follow = true) {
+  const res = await fetch(`/runs/${runId}`);
+  if (!res.ok) return;
+  const r = await res.json();
+  const d = document.getElementById('detail');
+  const tl = (r.phase_history || []).join(' → ');
+  d.innerHTML = `<h2 class="mono">${r.run_id} <span class="${r.outcome}">${r.outcome}</span></h2>
+    <p><b>task:</b> ${esc(r.task)}<br><b>workspace:</b> <span class="mono">${esc(r.workspace_dir)}</span></p>
+    <p><b>timeline:</b> <span class="mono">${esc(tl)}</span></p>
+    <p><b>plan:</b> ${esc((r.plan && r.plan.summary) || '—')}</p>
+    <p><b>test:</b> ${r.test_report ? (r.test_report.passed ? 'passed' : 'failed') + ' — ' + esc((r.test_report.error || r.test_report.command || '').slice(0,200)) : '—'}</p>
+    <p><b>review:</b> ${r.review ? (r.review.approved ? 'approved' : 'rejected') + ' — ' + esc((r.review.comments || '').slice(0,200)) : '—'}</p>
+    <p><b>integration:</b> ${r.integration && r.integration.branch ? `<span class="mono">${esc(r.integration.branch)}</span> @ <span class="mono">${esc((r.integration.commit || '').slice(0,12))}</span> pushed=${r.integration.pushed}` : '—'}</p>
+    ${r.error ? `<p><b>error:</b> ${esc(r.error.slice(0,300))}</p>` : ''}
+    <pre id="events"></pre>`;
+  if (follow) followRun(runId);
+}
+
+function followRun(runId) {
+  stopFollow();
+  current = runId;
+  const box = () => document.getElementById('events');
+  try {
+    source = new EventSource(`/runs/${runId}/events`);
+    source.onmessage = source.onerror = null;
+    source.addEventListener('phase', e => { if (box()) box().textContent += `phase: ${e.data}\n`; refresh(); });
+    source.addEventListener('done', () => { stopFollow(); refresh(); show(runId, false); });
+    source.addEventListener('failed', e => { if (box()) box().textContent += `failed: ${e.data}\n`; });
+    source.onerror = () => { if (source && source.readyState === 2) { stopFollow(); poller = setInterval(() => show(runId, false), 2000); } };
+  } catch (e) {
+    poller = setInterval(() => show(runId, false), 2000);
+  }
+}
+
+function stopFollow() {
+  if (source) { source.close(); source = null; }
+  if (poller) { clearInterval(poller); poller = null; }
+}
+
+function select(runId) { show(runId, true); }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

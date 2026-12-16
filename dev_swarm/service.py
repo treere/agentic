@@ -1,0 +1,127 @@
+"""HTTP service: async submit, run queries, live SSE event stream."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from . import observability
+from .executor import Executor
+from .models import RunConfig
+from .orchestrator import WorkspaceBusyError
+from .store import RunStore
+from .workspace import Workspace
+
+UI_DIR = Path(__file__).parent / "ui"
+
+_current_store: RunStore | None = None
+
+
+def _sink(run_id: str, kind: str, payload: dict[str, Any]) -> None:
+    if _current_store is not None:
+        _current_store.append_event(run_id, kind, payload)
+
+
+observability.add_event_sink(_sink)
+
+
+class SubmitRequest(BaseModel):
+    task: str = Field(min_length=1)
+    workspace_dir: str = Field(min_length=1)
+    verify_commands: list[str] = Field(default_factory=list)
+    max_iterations: int = 3
+    command_timeout: float = 120.0
+    allow_push: bool = False
+    model: str | None = None
+
+
+def _present_run(row: dict[str, Any]) -> dict[str, Any]:
+    out = dict(row)
+    for key in ("phase_history", "plan", "test_report", "review", "integration"):
+        try:
+            out[key] = json.loads(out[key]) if out.get(key) else ([] if key == "phase_history" else None)
+        except Exception:
+            pass
+    out["truncated"] = bool(out.get("truncated"))
+    return out
+
+
+def _present_summary(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "run_id": row["run_id"], "task": row["task"], "workspace_dir": row["workspace_dir"],
+        "outcome": row["outcome"], "phase": row["phase"], "iterations": row["iterations"],
+        "error": row["error"], "created_at": row["created_at"], "finished_at": row["finished_at"],
+    }
+
+
+def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4) -> FastAPI:
+    global _current_store
+    store = RunStore(store_path)
+    _current_store = store
+    executor = Executor(store, pool_size=pool_size)
+    app = FastAPI(title="dev-swarm", version="0.1.0")
+    app.state.executor = executor
+    app.state.store = store
+
+    @app.post("/runs", status_code=202)
+    def submit_run(req: SubmitRequest) -> dict[str, str]:
+        try:
+            ws = Workspace(req.workspace_dir)
+        except ValueError:
+            raise HTTPException(422, f"invalid workspace: {req.workspace_dir} (does not exist)")
+        if not ws.is_git_repo():
+            raise HTTPException(422, f"invalid workspace: {req.workspace_dir} (not a git repository)")
+        config = RunConfig(
+            verify_commands=[c.split() for c in req.verify_commands],
+            max_iterations=req.max_iterations, command_timeout=req.command_timeout,
+            allow_push=req.allow_push, model=req.model,
+        )
+        try:
+            run_id = executor.submit(req.task, str(ws.root), config)
+        except WorkspaceBusyError as exc:
+            raise HTTPException(409, str(exc))
+        return {"run_id": run_id}
+
+    @app.get("/runs")
+    def list_runs() -> list[dict[str, Any]]:
+        return [_present_summary(r) for r in store.list_runs()]
+
+    @app.get("/runs/{run_id}")
+    def get_run(run_id: str) -> dict[str, Any]:
+        row = store.get_run(run_id)
+        if row is None:
+            raise HTTPException(404, f"unknown run id: {run_id}")
+        row["active"] = executor.is_active(run_id)
+        return _present_run(row)
+
+    @app.get("/runs/{run_id}/events")
+    async def stream_events(run_id: str) -> StreamingResponse:
+        if store.get_run(run_id) is None:
+            raise HTTPException(404, f"unknown run id: {run_id}")
+        return StreamingResponse(_event_stream(store, run_id), media_type="text/event-stream")
+
+    @app.get("/")
+    def index() -> FileResponse:
+        return FileResponse(UI_DIR / "index.html")
+
+    return app
+
+
+async def _event_stream(store: RunStore, run_id: str, poll_interval: float = 0.4):
+    """Replay stored events, then tail until the run leaves RUNNING."""
+    last_id = 0
+    while True:
+        for ev in store.get_events(run_id, after_id=last_id):
+            last_id = ev["id"]
+            yield f"id: {ev['id']}\nevent: {ev['kind']}\ndata: {ev['payload']}\n\n"
+        row = store.get_run(run_id)
+        if row and row["outcome"] != "RUNNING":
+            yield "event: done\ndata: {}\n\n"
+            return
+        await asyncio.sleep(poll_interval)

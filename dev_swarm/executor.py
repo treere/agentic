@@ -1,0 +1,77 @@
+"""In-process background executor: submit returns at once, runs in worker threads."""
+
+from __future__ import annotations
+
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+from uuid import uuid4
+
+from .api import run_task
+from .models import RunConfig
+from .observability import event
+from .orchestrator import Roles, WorkspaceBusyError
+from .store import RunStore
+from .workspace import Workspace
+
+
+class Executor:
+    def __init__(self, store: RunStore, pool_size: int = 4):
+        self.store = store
+        self._pool = ThreadPoolExecutor(max_workers=pool_size, thread_name_prefix="swarm")
+        self._active: dict[str, str] = {}  # resolved workspace root -> run_id
+        self._futures: dict[str, Future] = {}
+        self._lock = threading.Lock()
+
+    def submit(
+        self, task: str, workspace_dir: str, config: RunConfig | None = None,
+        roles: Roles | None = None,
+    ) -> str:
+        ws = Workspace(workspace_dir)  # raises if missing
+        if not ws.is_git_repo():
+            raise ValueError(f"not a git repository: {ws.root}")
+        key = str(ws.root)
+        run_id = uuid4().hex[:12]
+        with self._lock:
+            if key in self._active:
+                raise WorkspaceBusyError(f"workspace busy: {key}")
+            self._active[key] = run_id
+            self.store.create_run(run_id, task, key)
+            fut = self._pool.submit(self._run, run_id, task, key, config or RunConfig(), roles)
+            self._futures[run_id] = fut
+        event(run_id, "submitted", workspace=key)
+        return run_id
+
+    def _run(self, run_id: str, task: str, workspace_dir: str, config: RunConfig, roles: Roles | None) -> None:
+        try:
+            result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id)
+            self.store.save_result(result)
+        except Exception as exc:  # never let the thread die silently
+            self.store.append_event(run_id, "failed", {"error": str(exc)[:300]})
+            self.store.update_run(run_id, {"outcome": "FAILED", "phase": "failed", "error": str(exc)[:500]})
+        finally:
+            with self._lock:
+                self._active.pop(workspace_dir, None)
+                self._futures.pop(run_id, None)
+
+    def is_active(self, run_id: str) -> bool:
+        with self._lock:
+            return run_id in self._futures
+
+    def active_for(self, workspace_dir: str) -> str | None:
+        try:
+            key = str(Path(workspace_dir).expanduser().resolve())
+        except Exception:
+            return None
+        with self._lock:
+            return self._active.get(key)
+
+    def shutdown(self) -> None:
+        """Mark in-flight runs interrupted; stop accepting new work."""
+        with self._lock:
+            pending = dict(self._active)
+        for ws_key, run_id in pending.items():
+            self.store.append_event(run_id, "interrupted", {"workspace": ws_key})
+            self.store.update_run(run_id, {"outcome": "INTERRUPTED", "phase": "failed",
+                                           "error": "service shutdown before completion"})
+        self._pool.shutdown(wait=False, cancel_futures=True)

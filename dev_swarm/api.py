@@ -13,11 +13,10 @@ from .orchestrator import Roles, run_orchestration
 
 def run_task(
     task: str, workspace_dir: str, config: RunConfig | None = None,
-    roles: Roles | None = None,
+    roles: Roles | None = None, run_id: str | None = None,
 ) -> RunResult:
     config = config or RunConfig()
-    run_id = uuid4().hex[:12]
-    result = run_orchestration(task, workspace_dir, config, run_id=run_id, roles=roles)
+    result = run_orchestration(task, workspace_dir, config, run_id=run_id or uuid4().hex[:12], roles=roles)
     event(result.run_id, "result", outcome=result.outcome)
     _persist(result, config.store_dir)
     return result

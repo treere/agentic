@@ -1,0 +1,42 @@
+# service-api Specification
+
+## Purpose
+TBD - created by archiving change swarm-service-ui. Update Purpose after archive.
+## Requirements
+### Requirement: Submit a task asynchronously over HTTP
+The system SHALL expose `POST /runs` accepting a task description, workspace directory, and run options, and SHALL return a run id immediately while execution continues in the background.
+
+#### Scenario: Successful submission
+- **WHEN** a client posts a valid task and an existing git workspace
+- **THEN** the service responds `202` with the run id and starts the orchestrated run in the background
+
+#### Scenario: Invalid workspace is rejected
+- **WHEN** a client posts a `--dir` equivalent that does not exist or is not a git repository
+- **THEN** the service responds `422` with a clear error and starts nothing
+
+#### Scenario: Busy workspace is rejected
+- **WHEN** a client submits a task for a workspace that already has an active run
+- **THEN** the service responds `409` and leaves the active run untouched
+
+### Requirement: List and inspect runs
+The system SHALL expose `GET /runs` (newest first) and `GET /runs/{id}` returning the recorded outcome, phase, phase history, iteration count, and integration summary (branch/commit when present).
+
+#### Scenario: Client lists runs
+- **WHEN** a client calls `GET /runs`
+- **THEN** it receives run summaries ordered by creation time, newest first
+
+#### Scenario: Client inspects an unknown run
+- **WHEN** a client calls `GET /runs/{id}` with an unknown id
+- **THEN** the service responds `404`
+
+### Requirement: Stream run events live
+The system SHALL expose `GET /runs/{id}/events` as a server-sent events stream that first replays stored events and then tails new ones until the run finishes.
+
+#### Scenario: Client watches a running run
+- **WHEN** a client opens the event stream for an active run
+- **THEN** it receives past events followed by live phase-transition and verdict events, and the stream ends after the final outcome event
+
+#### Scenario: Stream for unknown run
+- **WHEN** a client opens the event stream for an unknown id
+- **THEN** the service responds `404`
+

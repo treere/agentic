@@ -1,4 +1,5 @@
 .dev_swarm_runs/
+.dev_swarm.db
 __pycache__/
 *.pyc
 .pytest_cache/

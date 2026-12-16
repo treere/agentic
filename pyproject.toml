@@ -7,6 +7,8 @@ dependencies = [
   "pydantic>=2.7",
   "pydantic-ai>=0.4",
   "logfire>=3.0",
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +24,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["dev_swarm*"]
+
+[tool.setuptools.package-data]
+dev_swarm = ["ui/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

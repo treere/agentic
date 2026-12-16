@@ -36,6 +36,39 @@ dev-swarm run --task "..." --dir /path/to/repo --model openai:gpt-4o-mini --push
 dev-swarm status <run-id>
 ```
 
+## Service + web UI
+
+Start the service (API + dashboard + background execution):
+
+```bash
+dev-swarm serve --port 8765 --db .dev_swarm.db
+# dashboard: http://127.0.0.1:8765/
+```
+
+From another terminal, submit work and watch it live:
+
+```bash
+dev-swarm submit --task "Fix the typo" --dir /path/to/repo \
+  --server http://127.0.0.1:8765 --verify-cmd "pytest -q"
+# → submitted run 766886d5dc13
+
+dev-swarm watch 766886d5dc13 --server http://127.0.0.1:8765
+```
+
+HTTP endpoints (same contracts, JSON):
+
+| Method | Path | Result |
+|---|---|---|
+| `POST` | `/runs` | `202` + `run_id` (async); `422` bad workspace; `409` workspace busy |
+| `GET` | `/runs` | run summaries, newest first |
+| `GET` | `/runs/{id}` | full record (phases, verdicts, branch/commit) or `404` |
+| `GET` | `/runs/{id}/events` | SSE: replayed + live events, closes at outcome; `404` unknown |
+| `GET` | `/` | dashboard (runs table + detail with phase timeline, live via SSE) |
+
+Security notes: `serve` binds localhost by default and has **no auth** — exposing
+`--host 0.0.0.0` is explicitly opt-in and insecure. Same agent safety as the CLI
+applies (workspace lock, task branches, no default-branch push).
+
 Programmatic use:
 
 ```python

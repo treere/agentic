@@ -1,0 +1,153 @@
+"""Service + store + UI checks (FastAPI TestClient, real quick runs)."""
+
+from __future__ import annotations
+
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from dev_swarm import store as store_mod
+from dev_swarm.cli import main as cli_main
+from dev_swarm.service import create_app
+from dev_swarm.store import RunStore
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path) -> Path:
+    d = tmp_path / "repo"
+    d.mkdir()
+    subprocess.run(["git", "init", "-qb", "main"], cwd=d, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t.t"], cwd=d, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=d, check=True)
+    (d / "README.md").write_text("hi\n")
+    subprocess.run(["git", "add", "-A"], cwd=d, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=d, check=True)
+    return d
+
+
+def make_client(tmp_path: Path) -> TestClient:
+    return TestClient(create_app(tmp_path / "test.db"))
+
+
+def wait_outcome(client: TestClient, run_id: str, timeout: float = 60.0) -> dict:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        r = client.get(f"/runs/{run_id}").json()
+        if r["outcome"] != "RUNNING":
+            return r
+        time.sleep(0.3)
+    raise AssertionError(f"run {run_id} still RUNNING after {timeout}s")
+
+
+def test_submit_runs_async_and_completes(git_repo: Path, tmp_path: Path):
+    client = make_client(tmp_path)
+    r = client.post("/runs", json={"task": "svc note", "workspace_dir": str(git_repo),
+                                   "verify_commands": ["true"]})
+    assert r.status_code == 202, r.text
+    run_id = r.json()["run_id"]
+    first = client.get(f"/runs/{run_id}").json()
+    assert first["outcome"] in ("RUNNING", "DONE")  # returned before completion
+    final = wait_outcome(client, run_id)
+    assert final["outcome"] == "DONE", final
+    assert final["integration"]["branch"].startswith("agent/")
+
+
+def test_submit_rejects_bad_workspace(tmp_path: Path):
+    client = make_client(tmp_path)
+    r = client.post("/runs", json={"task": "x", "workspace_dir": "/nope/not-here"})
+    assert r.status_code == 422
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    r = client.post("/runs", json={"task": "x", "workspace_dir": str(plain)})
+    assert r.status_code == 422
+
+
+def test_submit_conflict_on_busy_workspace(git_repo: Path, tmp_path: Path):
+    client = make_client(tmp_path)
+    r1 = client.post("/runs", json={"task": "slow", "workspace_dir": str(git_repo),
+                                    "verify_commands": ["sleep 8"]})
+    assert r1.status_code == 202
+    run1 = r1.json()["run_id"]
+    try:
+        r2 = client.post("/runs", json={"task": "other", "workspace_dir": str(git_repo)})
+        assert r2.status_code == 409
+    finally:
+        wait_outcome(client, run1, timeout=60.0)
+
+
+def test_unknown_run_404(tmp_path: Path):
+    client = make_client(tmp_path)
+    assert client.get("/runs/doesnotexist").status_code == 404
+    assert client.get("/runs/doesnotexist/events").status_code == 404
+
+
+def test_sse_replays_and_closes(git_repo: Path, tmp_path: Path):
+    client = make_client(tmp_path)
+    run_id = client.post("/runs", json={"task": "sse", "workspace_dir": str(git_repo),
+                                        "verify_commands": ["true"]}).json()["run_id"]
+    wait_outcome(client, run_id)
+    with client.stream("GET", f"/runs/{run_id}/events") as resp:
+        assert resp.status_code == 200
+        body = resp.read().decode()
+    assert "event: phase" in body
+    assert "event: done" in body
+
+
+def test_store_tail_cap(tmp_path: Path):
+    st = RunStore(tmp_path / "cap.db", max_events_per_run=5)
+    st.create_run("r1", "t", "/w")
+    for i in range(8):
+        st.append_event("r1", "tick", {"n": i})
+    evs = st.get_events("r1")
+    assert len(evs) == 5
+    assert store_mod.json.loads(evs[-1]["payload"])["n"] == 7
+    row = st.get_run("r1")
+    assert row and row["truncated"] == 1
+
+
+def test_runs_list_newest_first(git_repo: Path, tmp_path: Path):
+    client = make_client(tmp_path)
+    first = client.post("/runs", json={"task": "t0", "workspace_dir": str(git_repo),
+                                       "verify_commands": ["true"]}).json()["run_id"]
+    wait_outcome(client, first)
+    second = client.post("/runs", json={"task": "t1", "workspace_dir": str(git_repo),
+                                        "verify_commands": ["true"]}).json()["run_id"]
+    wait_outcome(client, second)
+    listed = [r["run_id"] for r in client.get("/runs").json()]
+    assert listed[0] == second and listed[1] == first
+
+
+def test_ui_serves_dashboard(tmp_path: Path):
+    client = make_client(tmp_path)
+    r = client.get("/")
+    assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+    assert 'id="runs"' in r.text and "EventSource" in r.text
+
+
+def test_cli_submit_and_watch_e2e(git_repo: Path, tmp_path: Path):
+    import uvicorn
+
+    app = create_app(tmp_path / "e2e.db")
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=18765, log_level="error"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    deadline = time.time() + 20
+    while not server.started and time.time() < deadline:
+        time.sleep(0.1)
+    assert server.started
+    try:
+        assert cli_main(["submit", "--task", "e2e note", "--dir", str(git_repo),
+                         "--server", "http://127.0.0.1:18765",
+                         "--verify-cmd", "true"]) == 0
+        import json as _json
+        import urllib.request
+        with urllib.request.urlopen("http://127.0.0.1:18765/runs", timeout=10) as resp:
+            run_id = _json.load(resp)[0]["run_id"]
+        assert cli_main(["watch", run_id, "--server", "http://127.0.0.1:18765"]) == 0
+    finally:
+        server.should_exit = True
+        t.join(timeout=15)
