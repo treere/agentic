@@ -32,6 +32,7 @@ class AgentContext:
     mcp_servers: dict = field(default_factory=dict)
     runtime_warnings: list[str] = field(default_factory=list)
     extra_context: str = ""
+    memory_digest: str = ""
     token_usage: list[tuple[int, int]] = field(default_factory=list)
 
 

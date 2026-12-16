@@ -42,6 +42,9 @@ class Executor:
         from .dotenv import snapshot_env
 
         env_snapshot = snapshot_env(None, key)
+        from .memory import build_digest
+
+        memory_digest = build_digest(self.store, key)
         run_id = uuid4().hex[:12]
         token = threading.Event()
         if pipeline is not None:
@@ -62,7 +65,7 @@ class Executor:
             if request is not None:
                 self.store.save_request(run_id, {**request, "pipeline_source": source})
             fut = self._pool.submit(self._run, run_id, task, key, config or RunConfig(), roles,
-                                        pipe, token, source, env_snapshot)
+                                        pipe, token, source, env_snapshot, memory_digest)
             self._futures[run_id] = fut
         event(run_id, "submitted", workspace=key)
         return run_id
@@ -93,13 +96,14 @@ class Executor:
     def _run(self, run_id: str, task: str, workspace_dir: str, config: RunConfig,
                roles: Roles | None, pipeline: PipelineConfig | None,
                cancel: threading.Event, pipeline_source: str = "",
-               env_snapshot: dict | None = None) -> None:
+               env_snapshot: dict | None = None, memory_digest: str = "") -> None:
         from .dotenv import scoped_env
 
         try:
             with scoped_env(env_snapshot or {}):
                 result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id,
-                                  pipeline=pipeline, cancel=cancel, pipeline_source=pipeline_source)
+                                  pipeline=pipeline, cancel=cancel, pipeline_source=pipeline_source,
+                                  memory_digest=memory_digest)
             self.store.save_result(result)
         except Exception as exc:  # never let the thread die silently
             self.store.append_event(run_id, "failed", {"error": str(exc)[:300]})

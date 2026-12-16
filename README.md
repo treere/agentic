@@ -179,6 +179,12 @@ changes), the last test output, recent command outputs, then older failures
 newest-first, all within a bounded budget. Command step output is captured and
 handed forward the same way; secrets are redacted before entering prompts.
 
+Memory across runs: at submit, the service builds a bounded digest (last 5
+terminal runs for that workspace: date, task, outcome, failing step/error;
+≤2k chars, redacted) and injects it into the planner prompt and the coder
+brief — never the reviewer. CLI runs can opt in with
+`dev-swarm run --db .dev_swarm.db` to reuse a service store read-only.
+
 [[steps]]
 name = "lint"
 uses = "command"               # or "agent.<name>" or "fail"

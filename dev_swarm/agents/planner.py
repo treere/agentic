@@ -29,6 +29,9 @@ def make_plan(ctx: AgentContext) -> Plan:
             + "\n".join(files)
             + "\n\nReturn a plan: summary, steps, files_to_touch."
         )
+        digest = getattr(ctx, "memory_digest", "") or ""
+        if digest:
+            prompt += f"\n\nRecent project history:\n{digest}\nAvoid repeating approaches that failed recently."
         llm = run_agent_llm(ctx, _PlanLLM, prompt, DEFAULT_SYSTEM_PROMPTS["planner"])
         if llm is not None:
             return Plan(summary=llm.summary, steps=llm.steps, files_to_touch=llm.files_to_touch)

@@ -26,6 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--store-dir", default=".dev_swarm_runs")
     r.add_argument("--config", default=None, help="Pipeline config file or .devswarm/ dir (default: auto-discover, else built-in).")
     r.add_argument("--env-file", default=None, help="Load env vars from this file (keys never override real env).")
+    r.add_argument("--db", default=None, help="Service store DB to seed project memory from (read-only).")
 
     s = sub.add_parser("status", help="Show a recorded run result.")
     s.add_argument("run_id")
@@ -270,7 +271,13 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError) as exc:
         print(f"invalid config: {exc}", file=sys.stderr)
         return 2
-    res = run_task(args.task, str(ws), config, pipeline=pipeline, pipeline_source=source)
+    digest = ""
+    if getattr(args, "db", None):
+        from .memory import digest_from_db
+
+        digest = digest_from_db(args.db, str(ws))
+    res = run_task(args.task, str(ws), config, pipeline=pipeline, pipeline_source=source,
+                   memory_digest=digest)
     print(f"run {res.run_id}: {res.outcome} (iterations={res.iterations})")
     print(f"phases: {' -> '.join(res.phase_history)}")
     if res.integration and res.integration.branch:

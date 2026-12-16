@@ -88,6 +88,7 @@ class _RunContext:
     attempts: list[AttemptRecord] = field(default_factory=list)
     command_outputs: dict[str, str] = field(default_factory=dict)
     tokens_total: int = 0
+    memory_digest: str = ""
 
 
 def _stamp(result: RunResult) -> None:
@@ -288,6 +289,8 @@ def build_coder_brief(run_ctx: _RunContext) -> str:
     sections: list[str] = []
     if run_ctx.feedback:
         sections.append(f"Latest failure: {run_ctx.feedback}")
+    if run_ctx.memory_digest:
+        sections.append(f"Project history (recent runs in this repo):\n{run_ctx.memory_digest}")
     v = run_ctx.verdict
     if v is not None and not v.approved:
         block = f"Latest review verdict: REJECTED\n{v.comments[:1000]}"
@@ -354,6 +357,7 @@ def run_pipeline(
     task: str, workspace_dir: str, config: RunConfig, pipeline: PipelineConfig,
     run_id: str | None = None, roles: Roles | None = None,
     cancel: threading.Event | None = None, pipeline_source: str = "",
+    memory_digest: str = "",
 ) -> RunResult:
     roles = roles or Roles()
     result = RunResult(task=task, workspace_dir=str(workspace_dir))
@@ -375,7 +379,7 @@ def run_pipeline(
         return result
 
     by_name = {s.name: i for i, s in enumerate(pipeline.steps)}
-    run_ctx = _RunContext()
+    run_ctx = _RunContext(memory_digest=memory_digest)
     history: list[str] = []
 
     def go(phase: str) -> None:
@@ -396,7 +400,8 @@ def run_pipeline(
                 step = pipeline.steps[idx]
                 ctx = AgentContext(ws=ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
                                    step=step, mcp_servers=pipeline.mcp.servers,
-                                   extra_context=recent_command_context(run_ctx))
+                                   extra_context=recent_command_context(run_ctx),
+                                   memory_digest=run_ctx.memory_digest)
                 go(_step_phase(step, pipeline))
                 _t0 = time.monotonic()
                 _usage0 = len(getattr(ctx, "token_usage", None) or [])
@@ -470,12 +475,13 @@ def run_orchestration(
     task: str, workspace_dir: str, config: RunConfig, run_id: str | None = None,
     roles: Roles | None = None, pipeline: PipelineConfig | None = None,
     cancel: threading.Event | None = None, pipeline_source: str = "",
+    memory_digest: str = "",
 ) -> RunResult:
     if pipeline is None:
         pipeline, resolved = resolve_pipeline(None, workspace_dir)
         pipeline_source = pipeline_source or resolved
     return run_pipeline(task, workspace_dir, config, pipeline, run_id=run_id, roles=roles,
-                        cancel=cancel, pipeline_source=pipeline_source)
+                        cancel=cancel, pipeline_source=pipeline_source, memory_digest=memory_digest)
 
 
 def _cancelled(result: RunResult, history: list[str]) -> RunResult:
