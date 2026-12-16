@@ -37,6 +37,9 @@ def review(
             f"Diff stat:\n{diff}\nStatus:\n{dirty}\nTest output:\n{report.output_tail[-2000:]}\n"
             "Approve only if the change is minimal and verified."
         )
+        extra = getattr(ctx, "extra_context", "") or ""
+        if extra:
+            prompt += f"\nOther recent step outputs:\n{extra}"
         llm = run_agent_llm(ctx, _ReviewLLM, prompt, DEFAULT_SYSTEM_PROMPTS["reviewer"])
         if llm is not None:
             return ReviewVerdict(approved=llm.approved, comments=llm.comments)

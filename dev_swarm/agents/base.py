@@ -30,6 +30,7 @@ class AgentContext:
     step: StepDef | None = None
     mcp_servers: dict = field(default_factory=dict)
     runtime_warnings: list[str] = field(default_factory=list)
+    extra_context: str = ""
 
 
 def _warn(ctx: AgentContext, message: str) -> None:

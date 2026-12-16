@@ -20,7 +20,7 @@ from .models import (
     RunResult,
     TestReport,
 )
-from .observability import event, span
+from .observability import event, redact, span
 from .workspace import Workspace
 
 ROLE_PHASE = {
@@ -31,6 +31,11 @@ FAIL_PREFIX = {
     "planner": "planner failed", "coder": "implement failed", "tester": "verification failed",
     "reviewer": "review rejected", "integrator": "integration failed",
 }
+
+# Context budgets (chars): bounded briefs, oldest dropped first.
+ATTEMPT_DETAIL_CAP = 4000
+CMD_TAIL_CAP = 2000
+BRIEF_BUDGET = 6000
 
 
 class WorkspaceBusyError(RuntimeError):
@@ -61,6 +66,17 @@ class StepOutcome:
 
 
 @dataclass
+class AttemptRecord:
+    """One executed step: structured, bounded, newest-first in briefs."""
+
+    step: str
+    kind: str  # agent role, "command", or "fail"
+    ok: bool
+    summary: str
+    detail: str = ""
+
+
+@dataclass
 class _RunContext:
     plan: Plan | None = None
     change: CodeChange | None = None
@@ -68,6 +84,8 @@ class _RunContext:
     verdict: ReviewVerdict | None = None
     feedback: str = ""
     verified: bool = False  # set by any passing verifying step (tester or verify=true command)
+    attempts: list[AttemptRecord] = field(default_factory=list)
+    command_outputs: dict[str, str] = field(default_factory=dict)
 
 
 def _lock(ws: Workspace) -> None:
@@ -115,31 +133,46 @@ def _check_tools(agent_name: str, role: str, pipeline: PipelineConfig) -> str | 
     return None
 
 
+def _attempt(run_ctx: _RunContext, step: str, kind: str, ok: bool,
+             summary: str, detail: str = "") -> None:
+    """Append a bounded attempt record (secret-safe)."""
+    run_ctx.attempts.append(AttemptRecord(step=step, kind=kind, ok=ok, summary=summary[:500],
+                                          detail=redact(detail or "")[:ATTEMPT_DETAIL_CAP]))
+
+
 def _run_agent_step(
     role: str, agent_name: str, ctx: AgentContext, run_ctx: _RunContext,
-    result: RunResult, roles: Roles, pipeline: PipelineConfig,
+    result: RunResult, roles: Roles, pipeline: PipelineConfig, step_name: str,
 ) -> StepOutcome:
     prefix = FAIL_PREFIX[role]
     if (err := _check_tools(agent_name, role, pipeline)) is not None:
+        _attempt(run_ctx, step_name, role, False, err)
         return StepOutcome(ok=False, feedback=err, fail_prefix=prefix)
     _agent_ctx(ctx, pipeline, agent_name)
     if role == "planner":
         try:
             plan = roles.plan(ctx)
         except Exception as exc:
+            _attempt(run_ctx, step_name, role, False, f"planner failed: {exc}", str(exc))
             return StepOutcome(ok=False, feedback=f"planner failed: {exc}", fail_prefix=prefix)
         if plan is None:
+            _attempt(run_ctx, step_name, role, False, "planner produced no plan")
             return StepOutcome(ok=False, feedback="planner produced no plan", fail_prefix=prefix)
         run_ctx.plan = plan
         result.plan = plan
+        _attempt(run_ctx, step_name, role, True, "plan ready", plan.summary)
         return StepOutcome(ok=True)
     if role == "coder":
         if run_ctx.plan is None:
+            _attempt(run_ctx, step_name, role, False, "no plan available (run a planner step first)")
             return StepOutcome(ok=False, feedback="no plan available (run a planner step first)", fail_prefix=prefix)
         try:
-            run_ctx.change = roles.code(ctx, run_ctx.plan, run_ctx.feedback)
+            run_ctx.change = roles.code(ctx, run_ctx.plan, build_coder_brief(run_ctx))
         except Exception as exc:
+            _attempt(run_ctx, step_name, role, False, f"coder failed: {exc}", str(exc))
             return StepOutcome(ok=False, feedback=f"coder failed: {exc}", fail_prefix=prefix)
+        files = ", ".join(run_ctx.change.changed_files)
+        _attempt(run_ctx, step_name, role, True, f"changes applied: {files}", run_ctx.change.summary)
         return StepOutcome(ok=True)
     if role == "tester":
         try:
@@ -150,24 +183,31 @@ def _run_agent_step(
         result.test_report = report
         if report.passed:
             run_ctx.verified = True
+            _attempt(run_ctx, step_name, role, True, f"tests passed: {report.command}", report.output_tail)
             return StepOutcome(ok=True)
-        return StepOutcome(ok=False, feedback=report.error or report.output_tail[-500:] or "tests failed",
-                           fail_prefix=prefix)
+        fb = report.error or report.output_tail[-500:] or "tests failed"
+        _attempt(run_ctx, step_name, role, False, f"verification failed: {fb}",
+                 f"{report.command}\nexit={report.exit_code}\n{report.error}\n{report.output_tail}")
+        return StepOutcome(ok=False, feedback=fb, fail_prefix=prefix)
     if role == "reviewer":
         if run_ctx.plan is None or run_ctx.change is None or run_ctx.report is None:
+            _attempt(run_ctx, step_name, role, False, "nothing to review yet (need plan, change, and test report)")
             return StepOutcome(ok=False, feedback="nothing to review yet (need plan, change, and test report)",
                                fail_prefix=prefix)
         try:
             verdict = roles.review(ctx, run_ctx.plan, run_ctx.change, run_ctx.report)
         except Exception as exc:
+            _attempt(run_ctx, step_name, role, False, f"reviewer crashed: {exc}", str(exc))
             return StepOutcome(ok=False, feedback=f"reviewer crashed: {exc}", fail_prefix=prefix)
         run_ctx.verdict = verdict
         result.review = verdict
+        detail = verdict.comments + ("\nRequested changes:\n- " + "\n- ".join(verdict.requested_changes) if verdict.requested_changes else "")
         if verdict.approved:
+            _attempt(run_ctx, step_name, role, True, "review approved", detail)
             return StepOutcome(ok=True)
-        return StepOutcome(ok=False,
-                           feedback=verdict.comments or "; ".join(verdict.requested_changes) or "rejected",
-                           fail_prefix=prefix)
+        fb = verdict.comments or "; ".join(verdict.requested_changes) or "rejected"
+        _attempt(run_ctx, step_name, role, False, f"review rejected: {fb}", detail)
+        return StepOutcome(ok=False, feedback=fb, fail_prefix=prefix)
     if role == "integrator":
         try:
             integration = roles.integrate(ctx)
@@ -175,26 +215,83 @@ def _run_agent_step(
             integration = IntegrationResult(error=str(exc))
         result.integration = integration
         if integration.committed:
+            _attempt(run_ctx, step_name, role, True,
+                     f"committed on {integration.branch}", integration.commit)
             return StepOutcome(ok=True)
-        return StepOutcome(ok=False, feedback=integration.error or "nothing committed", fail_prefix=prefix)
+        fb = integration.error or "nothing committed"
+        _attempt(run_ctx, step_name, role, False, f"integration failed: {fb}", fb)
+        return StepOutcome(ok=False, feedback=fb, fail_prefix=prefix)
+    _attempt(run_ctx, step_name, role, False, f"unknown role {role!r}")
     return StepOutcome(ok=False, feedback=f"unknown role {role!r}", fail_prefix=prefix)
 
 
 def _run_command_step(ctx: AgentContext, step: StepDef, run_ctx: _RunContext) -> StepOutcome:
     res = tools_cmd.run_command(ctx.ws, step.argv, timeout=ctx.config.command_timeout,
                                 cancel=getattr(ctx, "cancel", None))
+    tail = redact(((res.stderr or res.stdout) if res.exit_code or res.timed_out else (res.stdout or ""))[-CMD_TAIL_CAP:])
+    if not res.cancelled:
+        run_ctx.command_outputs[step.name] = tail or "(no output)"
     if res.cancelled:
+        _attempt(run_ctx, step.name, "command", False, "cancelled by operator")
         return StepOutcome(ok=False, feedback="cancelled by operator", cancelled=True)
     if res.timed_out:
-        return StepOutcome(ok=False, feedback=f"command timed out: {' '.join(step.argv)}",
+        fb = f"command timed out: {' '.join(step.argv)}"
+        _attempt(run_ctx, step.name, "command", False, fb, tail)
+        return StepOutcome(ok=False, feedback=fb,
                            fail_prefix=f"command step {step.name!r} failed")
     if res.exit_code != 0:
-        tail = (res.stderr or res.stdout)[-1000:]
-        return StepOutcome(ok=False, feedback=f"exit {res.exit_code}: {tail}",
+        fb = f"exit {res.exit_code}: {tail[-500:]}"
+        _attempt(run_ctx, step.name, "command", False, fb, tail)
+        return StepOutcome(ok=False, feedback=fb,
                            fail_prefix=f"command step {step.name!r} failed")
     if step.verify:
         run_ctx.verified = True
+    _attempt(run_ctx, step.name, "command", True, f"exit 0: {' '.join(step.argv)}", tail)
     return StepOutcome(ok=True)
+
+
+def build_coder_brief(run_ctx: _RunContext) -> str:
+    """Assemble what the coder needs: latest failure line, full verdicts/outputs, history.
+
+    Newest-first, per-section caps, hard total cap. Empty when nothing happened yet.
+    """
+    sections: list[str] = []
+    if run_ctx.feedback:
+        sections.append(f"Latest failure: {run_ctx.feedback}")
+    v = run_ctx.verdict
+    if v is not None and not v.approved:
+        block = f"Latest review verdict: REJECTED\n{v.comments[:1000]}"
+        if v.requested_changes:
+            changes = "\n- ".join(c[:200] for c in v.requested_changes[:10])
+            block += f"\nRequested changes:\n- {changes}"
+        sections.append(block)
+    r = run_ctx.report
+    if r is not None and not r.passed:
+        sections.append(
+            f"Latest test result: FAILED\ncommand: {r.command}\nexit: {r.exit_code}\n"
+            f"error: {(r.error or '')[:500]}\noutput:\n{(r.output_tail or '')[-1000:]}"
+        )
+    for name in list(run_ctx.command_outputs)[-3:]:
+        sections.append(f"Output of command step '{name}':\n{run_ctx.command_outputs[name][:1000]}")
+    for a in reversed([x for x in run_ctx.attempts if not x.ok]):
+        line = f"[{a.step}] {a.summary}"
+        if a.detail:
+            line += f" :: {a.detail[:300]}"
+        sections.append(line[:500])
+    if not sections:
+        return ""
+    brief = "\n\n".join(sections)
+    if len(brief) > BRIEF_BUDGET:
+        brief = brief[:BRIEF_BUDGET] + "\n…[brief truncated]"
+    return redact(brief)
+
+
+def recent_command_context(run_ctx: _RunContext, limit: int = 2, cap: int = CMD_TAIL_CAP) -> str:
+    """Compact recent command outputs for non-coder agents (e.g. reviewer)."""
+    names = list(run_ctx.command_outputs)[-limit:]
+    if not names:
+        return ""
+    return redact("\n\n".join(f"[{n}]\n{run_ctx.command_outputs[n][:cap]}" for n in names))
 
 
 def _step_phase(step: StepDef, pipeline: PipelineConfig) -> str:
@@ -264,11 +361,13 @@ def run_pipeline(
                     return _cancelled(result, history)
                 step = pipeline.steps[idx]
                 ctx = AgentContext(ws=ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
-                                   step=step, mcp_servers=pipeline.mcp.servers)
+                                   step=step, mcp_servers=pipeline.mcp.servers,
+                                   extra_context=recent_command_context(run_ctx))
                 go(_step_phase(step, pipeline))
                 if step.uses == "fail":
                     outcome = StepOutcome(ok=False, feedback=step.message or "aborted by pipeline",
                                           fail_prefix=f"step {step.name!r} failed")
+                    _attempt(run_ctx, step.name, "fail", False, outcome.feedback, step.message)
                 elif step.uses == "command":
                     outcome = _run_command_step(ctx, step, run_ctx)
                 else:
@@ -277,7 +376,8 @@ def run_pipeline(
                         role = pipeline.agent(agent_name).role
                     except KeyError:
                         return _fail(result, history, f"step {step.name!r} uses unknown agent {agent_name!r}")
-                    outcome = _run_agent_step(role, agent_name, ctx, run_ctx, result, roles, pipeline)
+                    outcome = _run_agent_step(role, agent_name, ctx, run_ctx, result, roles, pipeline,
+                                              step.name)
                 if outcome.ok:
                     run_ctx.feedback = ""
                     for w in ctx.runtime_warnings:

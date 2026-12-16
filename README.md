@@ -116,8 +116,8 @@ everything is accepted as before (with a loud startup warning).
 ## Driving runs from the dashboard
 
 Open the **New run** section at the top of the page: fill task, workspace,
-verify commands, model, iterations and push flag, then submit — the page jumps
-to the live run detail. Finished runs show **Retry with same parameters**
+model, iterations and push flag (verification comes from the server's pipeline
+config), then submit — the page jumps to the live run detail. Finished runs show **Retry with same parameters**
 (resubmits the exact stored request) and **Show diff** (branch diff vs base,
 truncated over ~100KB).
 
@@ -133,6 +133,8 @@ deliberately — cancel needed the execution core, not just the UI.
 
 `run` and `serve` accept `--config pipeline.toml` to reshape the team and the
 process without touching Python. Without it, the built-in flow runs unchanged.
+Verification lives in the pipeline: the tester agent runs its step's `argv`,
+and `command` steps with `verify = true` also count (`done_when.tests_passed`).
 
 ```toml
 [[agents]]
@@ -141,6 +143,13 @@ role = "reviewer"
 purpose = "Block anything that is not minimal and verified."
 system_prompt = "You are a merciless reviewer. When in doubt, reject."
 tools = ["read", "git_read"]   # vocabulary: read, write, command, git_read, git_write
+```
+
+What agents see on retry: the coder gets a structured brief, not a bare error
+— latest failure line, the full rejecting verdict (comments + requested
+changes), the last test output, recent command outputs, then older failures
+newest-first, all within a bounded budget. Command step output is captured and
+handed forward the same way; secrets are redacted before entering prompts.
 
 [[steps]]
 name = "lint"

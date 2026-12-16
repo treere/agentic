@@ -37,6 +37,6 @@ def apply_changes(ctx: AgentContext, plan: Plan, feedback: str = "") -> CodeChan
                 previous = ""
         entry = f"\n\n## {ctx.run_id}\nTask: {ctx.task}\nPlan: {plan.summary}\n"
         if feedback:
-            entry += f"Feedback addressed: {feedback}\n"
+            entry += f"Feedback addressed: {feedback[:500]}\n"
         changed = [tools_fs.write_file(ctx.ws, rel, (previous + entry).lstrip())]
         return CodeChange(summary=f"Recorded run {ctx.run_id}", changed_files=changed)
