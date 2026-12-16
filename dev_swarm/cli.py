@@ -25,6 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--model", default=None, help="pydantic-ai model string (unset = heuristic fallback).")
     r.add_argument("--store-dir", default=".dev_swarm_runs")
     r.add_argument("--config", default=None, help="Pipeline config file or .devswarm/ dir (default: auto-discover, else built-in).")
+    r.add_argument("--env-file", default=None, help="Load env vars from this file (keys never override real env).")
 
     s = sub.add_parser("status", help="Show a recorded run result.")
     s.add_argument("run_id")
@@ -36,6 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--db", default=".dev_swarm.db", help="SQLite store path.")
     v.add_argument("--workers", type=int, default=4)
     v.add_argument("--config", default=None, help="Pipeline config file or .devswarm/ dir (default: auto-discover, else built-in).")
+    v.add_argument("--env-file", default=None, help="Load env vars from this file (keys never override real env).")
     v.add_argument("--allowed-root", action="append", default=[],
                    help="Restrict POST /runs workspaces to this root. Repeatable.")
 
@@ -120,7 +122,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "serve":
         import uvicorn  # type: ignore
 
+        from .dotenv import ensure_env
         from .service import create_app
+
+        ensure_env(args.env_file, None)
 
         print(f"serving dev-swarm on http://{args.host}:{args.port} (db={args.db})")
         try:
@@ -248,6 +253,9 @@ def main(argv: list[str] | None = None) -> int:
     if not (ws / ".git").exists():
         print(f"invalid workspace: {args.dir} (not a git repository)", file=sys.stderr)
         return 2
+    from .dotenv import ensure_env
+
+    ensure_env(args.env_file, str(ws))
     config = RunConfig(
         max_iterations=args.max_iterations,
         command_timeout=args.timeout,

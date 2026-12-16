@@ -1,0 +1,137 @@
+"""Model construction: stock pydantic-ai strings + custom OpenAI-compatible endpoints.
+
+A model starting with `custom:` (alias `openai-compat:`) is built on an
+OpenAI-compatible endpoint configured via environment:
+
+    DEV_SWARM_API_BASE   base URL, e.g. http://host:port/v1  (required)
+    DEV_SWARM_API_KEY    api key (optional; "not-needed" if empty)
+
+    OPENCODE_GO_API_BASE / OPENCODE_GO_API_KEY are accepted as fallbacks
+    (same meaning; DEV_SWARM_* wins when both are set).
+    DEV_SWARM_API_WIRE   "chat" (default) or "responses": the OpenAI wire
+                         protocol. Auto-detected to "responses" when the base
+                         URL ends with /responses. Use "responses" for
+                         endpoints that only serve the Responses API
+                         (e.g. https://opencode.ai/inference/openai/v1/responses).
+    DEV_SWARM_API_SESSION  optional stable session id sent as
+                         `x-opencode-session` (OpenCode Go requires it for
+                         routing/caching). When unset, callers pass the run id.
+
+Anything else is passed straight to pydantic-ai (e.g. "openai:gpt-4o-mini",
+"openai-codex:gpt-5.6-luna").
+"""
+
+from __future__ import annotations
+
+import os
+
+CUSTOM_PREFIXES = ("custom:", "openai-compat:")
+
+
+class ModelConfigError(ValueError):
+    """Explicit model misconfiguration: always loud, never silent fallback."""
+
+
+def is_custom(model: str | None) -> bool:
+    return bool(model) and model.startswith(CUSTOM_PREFIXES)
+
+
+def strip_prefix(model: str) -> str:
+    for prefix in CUSTOM_PREFIXES:
+        if model.startswith(prefix):
+            return model[len(prefix):]
+    return model
+
+
+def _base_url() -> str:
+    return (os.environ.get("DEV_SWARM_API_BASE", "").strip()
+            or os.environ.get("OPENCODE_GO_API_BASE", "").strip())
+
+
+def _api_key() -> str:
+    return (os.environ.get("DEV_SWARM_API_KEY", "").strip()
+            or os.environ.get("OPENCODE_GO_API_KEY", "").strip()
+            or "not-needed")
+
+
+def _wire() -> str:
+    """chat or responses (explicit env wins, else auto-detect from base URL)."""
+    forced = os.environ.get("DEV_SWARM_API_WIRE", "").strip().lower()
+    if forced in ("chat", "responses"):
+        return forced
+    if _base_url().rstrip("/").endswith("/responses"):
+        return "responses"
+    return "chat"
+
+
+def run_custom_text(output_type: type, system: str, prompt: str, model: str,
+                    session_id: str | None = None):
+    """Run a custom-endpoint model without tool calling (many gateways only
+    accept tool_choice="auto"): ask for JSON matching the output schema and
+    validate it. Returns the validated object, or None when unparsable."""
+    import json
+    import re
+
+    from pydantic import TypeAdapter
+
+    schema = TypeAdapter(output_type).json_schema()
+    instruction = (
+        system
+        + "\n\nRespond with ONLY a JSON object matching this schema, no other text:\n"
+        + json.dumps(schema)
+    )
+    agent = build_agent(str, instruction, model, session_id=session_id)
+    result = agent.run_sync(prompt)
+    text = (result.output or "").strip()
+    match = re.search(r"\{.*\}", text, re.S)
+    candidate = match.group(0) if match else text
+    try:
+        return TypeAdapter(output_type).validate_json(candidate)
+    except Exception:
+        return None
+
+
+def build_agent(output_type: type, system: str, model: str, toolsets: list | None = None,
+                session_id: str | None = None):
+    """Build a pydantic-ai agent for *model* (custom endpoint or stock string)."""
+    if not is_custom(model):
+        from pydantic_ai import Agent  # type: ignore
+
+        return Agent(model, output_type=output_type, system_prompt=system,  # type: ignore[arg-type]
+                     toolsets=toolsets or [])
+    base_url = _base_url()
+    if not base_url:
+        raise ModelConfigError(
+            f"model {model!r} needs DEV_SWARM_API_BASE (or OPENCODE_GO_API_BASE) set "
+            "(custom OpenAI-compatible endpoint)"
+        )
+    name = strip_prefix(model)
+    if not name:
+        raise ModelConfigError(f"model {model!r} has an empty name after the prefix")
+    api_key = _api_key()
+    headers = {"User-Agent": "dev-swarm/0.1"}
+    session = session_id or os.environ.get("DEV_SWARM_API_SESSION", "").strip()
+    if session:
+        headers["x-opencode-session"] = session
+    from openai import AsyncOpenAI  # type: ignore
+
+    from pydantic_ai.providers.openai import OpenAIProvider  # type: ignore
+
+    # Unknown third-party servers often restrict tool_choice (this one only
+    # accepts "auto"): let the model decide, structured-output tool included.
+    # Stock pydantic-ai strings keep default behavior.
+    settings = {"tool_choice": "auto"}
+    client = AsyncOpenAI(base_url=base_url, api_key=api_key, default_headers=headers)
+    provider = OpenAIProvider(openai_client=client)
+    if _wire() == "responses":
+        from pydantic_ai.models.openai import OpenAIResponsesModel  # type: ignore
+
+        instance = OpenAIResponsesModel(name, provider=provider)
+    else:
+        from pydantic_ai.models.openai import OpenAIChatModel  # type: ignore
+
+        instance = OpenAIChatModel(name, provider=provider)
+    from pydantic_ai import Agent  # type: ignore
+
+    return Agent(instance, output_type=output_type, system_prompt=system,  # type: ignore[arg-type]
+                 toolsets=toolsets or [], model_settings=settings)

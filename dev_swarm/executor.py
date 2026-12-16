@@ -37,6 +37,11 @@ class Executor:
         if not ws.is_git_repo():
             raise ValueError(f"not a git repository: {ws.root}")
         key = str(ws.root)
+        # Secrets travel with the project: workspace .env (plus explicit file
+        # at the CLI layer) is loaded before the run. Real env always wins.
+        from .dotenv import ensure_env
+
+        ensure_env(None, key)
         run_id = uuid4().hex[:12]
         token = threading.Event()
         if pipeline is not None:

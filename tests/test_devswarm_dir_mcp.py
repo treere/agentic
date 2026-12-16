@@ -211,7 +211,7 @@ def test_skill_attached_and_injected(git_repo: Path):
     seen = {}
     real_try = base_mod.try_llm
 
-    def fake_try(output_type, system, prompt, model):
+    def fake_try(output_type, system, prompt, model, session_id=None):
         seen["system"] = system
         return None
 

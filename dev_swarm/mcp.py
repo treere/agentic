@@ -62,18 +62,21 @@ def build_toolsets(names: list[str], servers: dict[str, MCPServerDef],
 
 
 def run_with_mcp_servers(output_type: type, system: str, prompt: str, model: str,
-                         servers: dict[str, MCPServerDef], factory: MCPServerFactory | None = None):
+                         servers: dict[str, MCPServerDef], factory: MCPServerFactory | None = None,
+                         session_id: str | None = None):
     """Run one pydantic-ai agent call with MCP toolsets attached (async)."""
     import asyncio
 
     async def _run():
         toolsets = build_toolsets(list(servers), servers, factory)
         try:
-            from pydantic_ai import Agent
+            from .llm import build_agent
+        except ImportError as exc:
+            raise MCPUnavailable(f"llm support is not importable ({exc})")
+        try:
+            agent = build_agent(output_type, system, model, toolsets=toolsets, session_id=session_id)
         except ImportError as exc:
             raise MCPUnavailable(f"pydantic-ai is not installed ({exc})")
-        agent: Agent[None, Any] = Agent(model, output_type=output_type,  # type: ignore[arg-type]
-                                        system_prompt=system, toolsets=toolsets)
         result = await agent.run(prompt)
         return result.output
 

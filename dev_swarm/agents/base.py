@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeVar
 
 from ..config import StepDef
+from ..llm import ModelConfigError
 from ..models import RunConfig
 from ..workspace import Workspace
 
@@ -58,15 +59,24 @@ def resolve_prompt(ctx: AgentContext, default: str) -> str:
     return default
 
 
-def try_llm(output_type: type[T], system: str, prompt: str, model: str | None) -> T | None:
-    """Try a real pydantic-ai call. Returns None when unavailable (no model/package/key)."""
+def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
+          session_id: str | None = None) -> T | None:
+    """Try a real pydantic-ai call. Returns None when unavailable (no model/package/key).
+
+    Explicit misconfiguration (ModelConfigError) always propagates: a wrongly
+    configured model must fail loudly, never silently fall back to heuristics.
+    Custom endpoints use the text+parse path (no tool calling).
+    """
     if not model:
         return None
-    try:
-        from pydantic_ai import Agent  # type: ignore
+    from ..llm import ModelConfigError, build_agent, is_custom, run_custom_text
 
-        agent: Agent[None, T] = Agent(model, output_type=output_type, system_prompt=system)  # type: ignore[arg-type]
-        return agent.run_sync(prompt).output
+    try:
+        if is_custom(model):
+            return run_custom_text(output_type, system, prompt, model, session_id)
+        return build_agent(output_type, system, model, session_id=session_id).run_sync(prompt).output
+    except ModelConfigError:
+        raise
     except Exception:
         return None
 
@@ -92,7 +102,12 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
         skills_text = "\n\n".join(f"## Skill: {name}\n{doc}" for name, doc in skill_docs.items())
         system = f"{system}\n\n# Skills\n\n{skills_text}"
     if not wanted:
-        return try_llm(output_type, system, prompt, model)
+        return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None))
+    from ..llm import is_custom
+
+    if is_custom(model):
+        _warn(ctx, "mcp tools need native tool calls, unsupported on custom endpoints; continuing without them")
+        return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None))
     available: dict[str, MCPServerDef] = getattr(ctx, "mcp_servers", None) or {}
     missing = [n for n in wanted if n not in available]
     if missing:
@@ -101,7 +116,8 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
         from ..mcp import MCPUnavailable, run_with_mcp_servers
 
         return run_with_mcp_servers(output_type, system, prompt, model,
-                                    {n: available[n] for n in wanted}, factory=MCP_FACTORY)
+                                    {n: available[n] for n in wanted}, factory=MCP_FACTORY,
+                                    session_id=getattr(ctx, 'run_id', None))
     except MCPUnavailable as exc:
         _warn(ctx, f"mcp unavailable, continuing without tools: {exc}")
-        return try_llm(output_type, system, prompt, model)
+        return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None))

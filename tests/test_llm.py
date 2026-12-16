@@ -1,0 +1,250 @@
+"""Custom endpoints (custom:) + .env loading."""
+
+from __future__ import annotations
+
+import os
+import sys
+import types
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from dev_swarm import dotenv as dotenv_mod
+from dev_swarm.llm import (
+    CUSTOM_PREFIXES,
+    ModelConfigError,
+    build_agent,
+    is_custom,
+    strip_prefix,
+)
+
+
+def test_prefix_helpers():
+    assert is_custom("custom:foo")
+    assert is_custom("openai-compat:foo")
+    assert not is_custom("openai:gpt-4o-mini")
+    assert not is_custom(None)
+    assert strip_prefix("custom:foo") == "foo"
+    assert strip_prefix("openai-compat:foo") == "foo"
+    assert strip_prefix("openai:gpt-4o-mini") == "openai:gpt-4o-mini"
+    assert CUSTOM_PREFIXES == ("custom:", "openai-compat:")
+
+
+def test_dotenv_loader(tmp_path: Path, monkeypatch):
+    f = tmp_path / ".env"
+    f.write_text(
+        "# comment\n"
+        "PLAIN=1\n"
+        "QUOTED=\"a b\"\n"
+        "SQUOTED='c d'\n"
+        "export EXPORTED=e\n"
+        "EMPTY=\n"
+        "1BAD=no\n"
+        "NOEQUALS\n"
+    )
+    for k in ("PLAIN", "QUOTED", "SQUOTED", "EXPORTED", "EMPTY"):
+        monkeypatch.delenv(k, raising=False)
+    assert dotenv_mod.load_dotenv_file(f) is True
+    assert os.environ["PLAIN"] == "1"
+    assert os.environ["QUOTED"] == "a b"
+    assert os.environ["SQUOTED"] == "c d"
+    assert os.environ["EXPORTED"] == "e"
+    assert os.environ["EMPTY"] == ""
+    assert "1BAD" not in os.environ
+    assert "NOEQUALS" not in os.environ
+    assert dotenv_mod.load_dotenv_file(tmp_path / "missing") is False
+
+
+def test_dotenv_never_overrides_real_env(tmp_path: Path, monkeypatch):
+    f = tmp_path / ".env"
+    f.write_text("KEEP=from-file\n")
+    monkeypatch.setenv("KEEP", "from-env")
+    dotenv_mod.load_dotenv_file(f)
+    assert os.environ["KEEP"] == "from-env"
+
+
+def test_ensure_env_precedence(tmp_path: Path, monkeypatch):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / ".env").write_text("A=workspace\nB=workspace\n")
+    (tmp_path / ".env").write_text("B=cwd\nC=cwd\n")
+    exp = tmp_path / "explicit.env"
+    exp.write_text("A=explicit\n")
+    for k in ("A", "B", "C"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.chdir(tmp_path)
+    loaded = dotenv_mod.ensure_env(str(exp), str(ws))
+    assert os.environ["A"] == "explicit"  # explicit file wins
+    assert os.environ["B"] == "workspace"  # workspace beats cwd
+    assert os.environ["C"] == "cwd"
+    assert loaded[0] == str(exp)
+
+
+def test_custom_model_needs_base_url(monkeypatch):
+    monkeypatch.delenv("DEV_SWARM_API_BASE", raising=False)
+    with pytest.raises(ModelConfigError, match="DEV_SWARM_API_BASE"):
+        build_agent(dict, "sys", "custom:anything")
+
+
+def _install_fake_openai(monkeypatch, record: dict):
+    openai_mod = types.ModuleType("openai")
+
+    class FakeAsyncClient:
+        def __init__(self, base_url=None, api_key=None, default_headers=None):
+            record["client"] = {"base_url": base_url, "api_key": api_key,
+                                "headers": default_headers}
+
+    openai_mod.AsyncOpenAI = FakeAsyncClient
+    monkeypatch.setitem(sys.modules, "openai", openai_mod)
+
+
+def _install_fake_pydantic_ai(monkeypatch, record: dict):
+    pyd = types.ModuleType("pydantic_ai")
+    providers = types.ModuleType("pydantic_ai.providers")
+    models = types.ModuleType("pydantic_ai.models")
+    prov_openai = types.ModuleType("pydantic_ai.providers.openai")
+    models_openai = types.ModuleType("pydantic_ai.models.openai")
+
+    class FakeProvider:
+        def __init__(self, base_url=None, api_key=None, openai_client=None):
+            record["provider"] = {"base_url": base_url, "api_key": api_key,
+                                  "client": openai_client is not None}
+
+    class FakeModel:
+        def __init__(self, name, provider=None):
+            record["model"] = {"name": name, "provider": provider}
+
+    class FakeAgent:
+        def __init__(self, model, output_type=None, system_prompt=None, toolsets=None, **kwargs):
+            record["agent"] = {"model": model, "system": system_prompt, "toolsets": toolsets,
+                               "settings": kwargs.get("model_settings")}
+
+        def run_sync(self, prompt):
+            record["prompt"] = prompt
+            return SimpleNamespace(output="out")
+
+    pyd.Agent = FakeAgent
+    prov_openai.OpenAIProvider = FakeProvider
+    models_openai.OpenAIChatModel = FakeModel
+    for name, mod in [("pydantic_ai", pyd),
+                      ("pydantic_ai.providers", providers),
+                      ("pydantic_ai.models", models),
+                      ("pydantic_ai.providers.openai", prov_openai),
+                      ("pydantic_ai.models.openai", models_openai)]:
+        monkeypatch.setitem(sys.modules, name, mod)
+    return record
+
+
+def test_build_agent_custom_wires_provider(monkeypatch):
+    record: dict = {}
+    _install_fake_pydantic_ai(monkeypatch, record)
+    _install_fake_openai(monkeypatch, record)
+    monkeypatch.setenv("DEV_SWARM_API_BASE", "http://x:1/v1")
+    monkeypatch.setenv("DEV_SWARM_API_KEY", "sekret")
+    agent = build_agent(dict, "sys", "custom:muse-spark-1.3-contributor")
+    assert agent is not None
+    assert record["client"] == {"base_url": "http://x:1/v1", "api_key": "sekret",
+                                "headers": {"User-Agent": "dev-swarm/0.1"}}
+    assert record["model"]["name"] == "muse-spark-1.3-contributor"
+    assert record["agent"]["system"] == "sys"
+
+
+def test_build_agent_custom_empty_key_gets_placeholder(monkeypatch):
+    record: dict = {}
+    _install_fake_pydantic_ai(monkeypatch, record)
+    _install_fake_openai(monkeypatch, record)
+    monkeypatch.setenv("DEV_SWARM_API_BASE", "http://x:1/v1")
+    monkeypatch.delenv("DEV_SWARM_API_KEY", raising=False)
+    build_agent(dict, "sys", "custom:m")
+    assert record["client"]["api_key"] == "not-needed"
+
+
+def test_try_llm_reraises_config_errors(monkeypatch):
+    from dev_swarm.agents.base import try_llm
+
+    monkeypatch.delenv("DEV_SWARM_API_BASE", raising=False)
+    with pytest.raises(ModelConfigError):
+        try_llm(dict, "sys", "prompt", "custom:x")
+
+
+def test_opencode_go_env_fallback(monkeypatch):
+    from dev_swarm.llm import build_agent
+
+    record: dict = {}
+    _install_fake_pydantic_ai(monkeypatch, record)
+    _install_fake_openai(monkeypatch, record)
+    monkeypatch.delenv("DEV_SWARM_API_BASE", raising=False)
+    monkeypatch.delenv("DEV_SWARM_API_KEY", raising=False)
+    monkeypatch.setenv("OPENCODE_GO_API_BASE", "http://go:9/v1")
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "k123")
+    build_agent(dict, "s", "custom:m")
+    assert record["client"] == {"base_url": "http://go:9/v1", "api_key": "k123",
+                                "headers": {"User-Agent": "dev-swarm/0.1"}}
+
+
+def test_run_custom_text_parses_json(monkeypatch):
+    import dev_swarm.llm as llm_mod
+    from pydantic import BaseModel
+
+    class R(BaseModel):
+        answer: str
+
+    class FakeAgent:
+        def __init__(self, *a, **k):
+            pass
+
+        def run_sync(self, prompt):
+            return SimpleNamespace(output='Here you go:\n```json\n{"answer": "OK"}\n```')
+
+    monkeypatch.setattr(llm_mod, "build_agent", lambda *a, **k: FakeAgent())
+    out = llm_mod.run_custom_text(R, "sys", "hi", "custom:m", session_id="s1")
+    assert out == R(answer="OK")
+
+
+def test_run_custom_text_unparsable_returns_none(monkeypatch):
+    import dev_swarm.llm as llm_mod
+    from pydantic import BaseModel
+
+    class R(BaseModel):
+        answer: str
+
+    class FakeAgent:
+        def __init__(self, *a, **k):
+            pass
+
+        def run_sync(self, prompt):
+            return SimpleNamespace(output="not json at all")
+
+    monkeypatch.setattr(llm_mod, "build_agent", lambda *a, **k: FakeAgent())
+    assert llm_mod.run_custom_text(R, "sys", "hi", "custom:m") is None
+
+
+def test_mcp_plus_custom_warns_and_uses_text(monkeypatch):
+    import dev_swarm.agents.base as base_mod
+    from pydantic import BaseModel
+
+    class R(BaseModel):
+        answer: str
+
+    received: dict = {}
+
+    class FakeAgent:
+        def __init__(self, *a, **k):
+            received.update(k)
+
+        def run_sync(self, prompt):
+            assert received.get("toolsets", None) is None  # text path: no toolsets
+            return SimpleNamespace(output='{"answer": "OK"}')
+
+    monkeypatch.setattr(base_mod, "MCP_FACTORY", object())
+    monkeypatch.setattr("dev_swarm.llm.build_agent", lambda *a, **k: FakeAgent())
+    ctx = SimpleNamespace(
+        step=SimpleNamespace(model="custom:m", mcp=None, system_prompt=""),
+        agent_def=SimpleNamespace(mcp=["gh"], skill_docs={}, system_prompt="", model=None),
+        config=SimpleNamespace(model=None), run_id="r1",
+        runtime_warnings=[], mcp_servers={"gh": SimpleNamespace(url="http://x")}, ws=None,
+    )
+    out = base_mod.run_agent_llm(ctx, R, "hi", "sys")
+    assert out == R(answer="OK")
+    assert any("mcp" in w.lower() for w in ctx.runtime_warnings)
