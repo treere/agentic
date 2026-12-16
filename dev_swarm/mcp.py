@@ -1,0 +1,80 @@
+"""MCP servers as pydantic-ai toolsets, built from config.
+
+Heavy imports (`pydantic_ai.mcp`, `fastmcp`) stay inside the factory so the
+core works without them. Tests inject a fake factory — no subprocess, no network.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .config import MCPServerDef
+
+
+class MCPUnavailable(Exception):
+    """Raised when MCP support (packages) is missing. Callers fall back gracefully."""
+
+
+class MCPServerFactory:
+    """Builds pydantic-ai toolsets from `MCPServerDef`. Override in tests."""
+
+    def create(self, name: str, definition: MCPServerDef) -> Any:
+        toolset = self.build_transport(name, definition)
+        return self.apply_allowlist(toolset, definition)
+
+    def build_transport(self, name: str, definition: MCPServerDef) -> Any:
+        """Construct the raw MCPToolset. Raises MCPUnavailable without the packages."""
+        try:
+            from pydantic_ai.mcp import MCPToolset
+        except ImportError as exc:
+            raise MCPUnavailable(f"mcp support not installed ({exc}); install it to use MCP servers")
+        if definition.url:
+            return MCPToolset(definition.url, headers=definition.headers or None, id=name)
+        try:
+            from fastmcp.client.transports import StdioTransport
+        except ImportError as exc:
+            raise MCPUnavailable(f"fastmcp client not installed ({exc})")
+        return MCPToolset(
+            StdioTransport(command=definition.command or "",
+                           args=list(definition.args), env=dict(definition.env) or None),
+            id=name,
+        )
+
+    @staticmethod
+    def apply_allowlist(toolset: Any, definition: MCPServerDef) -> Any:
+        """Restrict the toolset to the declared tools (no-op when unset)."""
+        if definition.tools:
+            allowed = set(definition.tools)
+            return toolset.filtered(lambda _ctx, tool_def: tool_def.name in allowed)
+        return toolset
+
+
+def build_toolsets(names: list[str], servers: dict[str, MCPServerDef],
+                   factory: MCPServerFactory | None = None) -> list[Any]:
+    """Build one toolset per server name. Unknown names are a config error."""
+    factory = factory or MCPServerFactory()
+    out = []
+    for name in names:
+        if name not in servers:
+            raise ValueError(f"unknown MCP server {name!r}")
+        out.append(factory.create(name, servers[name]))
+    return out
+
+
+def run_with_mcp_servers(output_type: type, system: str, prompt: str, model: str,
+                         servers: dict[str, MCPServerDef], factory: MCPServerFactory | None = None):
+    """Run one pydantic-ai agent call with MCP toolsets attached (async)."""
+    import asyncio
+
+    async def _run():
+        toolsets = build_toolsets(list(servers), servers, factory)
+        try:
+            from pydantic_ai import Agent
+        except ImportError as exc:
+            raise MCPUnavailable(f"pydantic-ai is not installed ({exc})")
+        agent: Agent[None, Any] = Agent(model, output_type=output_type,  # type: ignore[arg-type]
+                                        system_prompt=system, toolsets=toolsets)
+        result = await agent.run(prompt)
+        return result.output
+
+    return asyncio.run(_run())

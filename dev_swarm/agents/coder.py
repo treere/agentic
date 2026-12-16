@@ -8,7 +8,7 @@ from .. import tools_fs
 from ..config import DEFAULT_SYSTEM_PROMPTS
 from ..models import CodeChange, Plan
 from ..observability import span
-from .base import AgentContext, resolve_model, resolve_prompt, try_llm
+from .base import AgentContext, run_agent_llm
 
 
 class _CoderLLM(BaseModel):
@@ -23,12 +23,7 @@ def apply_changes(ctx: AgentContext, plan: Plan, feedback: str = "") -> CodeChan
             f"Feedback from previous attempt: {feedback or 'none'}\n"
             "Return new/updated file contents as a {relative_path: content} mapping."
         )
-        llm = try_llm(
-            _CoderLLM,
-            resolve_prompt(ctx, DEFAULT_SYSTEM_PROMPTS["coder"]),
-            prompt,
-            resolve_model(ctx),
-        )
+        llm = run_agent_llm(ctx, _CoderLLM, prompt, DEFAULT_SYSTEM_PROMPTS["coder"])
         if llm is not None and llm.files:
             changed = [tools_fs.write_file(ctx.ws, p, c) for p, c in llm.files.items()]
             return CodeChange(summary=llm.summary, changed_files=changed)

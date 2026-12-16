@@ -26,6 +26,10 @@ The system SHALL load an ordered step list from the TOML config where each step 
 - **WHEN** a workspace contains `devswarm.toml` and no explicit config is given
 - **THEN** loading resolves to the project file per the flag > project file > default precedence
 
+#### Scenario: Step model may come from a project directory step
+- **WHEN** an agent step in `.devswarm/pipeline.toml` sets `model`
+- **THEN** the same step-over-agent-over-run precedence applies, resolved at submit time
+
 ### Requirement: Enforce an explicit definition of done
 The system SHALL evaluate a `done_when` condition block (plan present, verification passed, approval recorded, commit created) at pipeline end, and SHALL mark the run DONE only when it holds.
 

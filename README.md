@@ -198,6 +198,71 @@ model = "openai-codex:gpt-5.6-luna"   # strong model only where it matters
 
 No model anywhere = heuristic fallback, as before.
 
+## Project directory: `.devswarm/`
+
+When prompts grow long, move the project config into a directory:
+
+```
+my-repo/
+  devswarm.toml                # still works on its own (dir wins if both exist)
+  .devswarm/
+    pipeline.toml              # same schema, plus file refs below
+    agents/
+      planner.md  coder.md  tester.md  reviewer.md  integrator.md
+    skills/
+      ponytail/SKILL.md        # skill packs, see below
+```
+
+Reference prompt files from the pipeline (paths relative to `.devswarm/`):
+
+```toml
+[[agents]]
+name = "reviewer"
+role = "reviewer"
+system_prompt_file = "agents/reviewer.md"   # or inline system_prompt (not both)
+```
+
+`dev-swarm init --dir` scaffolds this layout (pipeline + 5 prompt files +
+`skills/example`). `validate-config` accepts files or directories.
+
+### Agent skills (e.g. ponytail on the coder)
+
+```toml
+[[agents]]
+name = "coder"
+role = "coder"
+skills = ["ponytail"]
+```
+
+```bash
+mkdir -p .devswarm/skills/ponytail
+# write .devswarm/skills/ponytail/SKILL.md (same format as Claude Code / OpenCode skills)
+```
+
+The skill content is injected into the agent's system prompt at load time
+(snapshot per run, like the pipeline). Missing `SKILL.md` fails validation.
+
+### MCP servers
+
+```toml
+[mcp.servers.github]
+command = "docker"
+args = ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server", "stdio"]
+# url = "http://localhost:8000/mcp"   # alternative to command (HTTP transport)
+# tools = ["list_issues"]             # omit to allow all server tools
+
+[[agents]]
+name = "coder"
+role = "coder"
+mcp = ["github"]
+```
+
+With a real model the agent calls these tools via pydantic-ai (`pip install
+"pydantic-ai-slim[mcp]"` for live servers); without a model the step falls
+back to heuristics and records a warning. `validate-config` never starts
+servers. Trust note: a repo's MCP servers run its commands — `serve` over
+untrusted checkouts trusts their servers like their code.
+
 Programmatic use:
 
 ```python

@@ -51,13 +51,43 @@ DEFAULT_TOOLS: dict[str, list[str]] = {
 }
 
 
+class MCPServerDef(BaseModel):
+    """One MCP server: stdio (command) or HTTP (url). Empty tools = all tools."""
+
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    tools: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _one_transport(self) -> MCPServerDef:
+        if bool(self.command) == bool(self.url):
+            raise ValueError("exactly one of 'command' (stdio) or 'url' (HTTP) is required")
+        if self.command is not None and not self.command.strip():
+            raise ValueError("'command' must not be empty")
+        if self.url is not None and not self.url.strip():
+            raise ValueError("'url' must not be empty")
+        return self
+
+
+class MCPConfig(BaseModel):
+    servers: dict[str, MCPServerDef] = Field(default_factory=dict)
+
+
 class AgentDef(BaseModel):
     name: str = Field(min_length=1)
     role: str
     purpose: str = ""
+    purpose_file: str | None = None
     system_prompt: str = ""
+    system_prompt_file: str | None = None
     model: str | None = None
     tools: list[str] = Field(default_factory=list)
+    mcp: list[str] = Field(default_factory=list)
+    skills: list[str] = Field(default_factory=list)
+    skill_docs: dict[str, str] = Field(default_factory=dict, exclude=True)
 
     @field_validator("role")
     @classmethod
@@ -118,6 +148,7 @@ class PipelineConfig(BaseModel):
     agents: list[AgentDef] = Field(default_factory=list)
     steps: list[StepDef] = Field(default_factory=list)
     done_when: DoneWhen = Field(default_factory=DoneWhen)
+    mcp: MCPConfig = Field(default_factory=MCPConfig)
     warnings: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -158,13 +189,26 @@ def _default_text() -> str:
     return (resources.files("dev_swarm") / "default_pipeline.toml").read_text()
 
 
+def _inline_file(base_dir: Path | None, ref: str, owner: str, kind: str) -> str:
+    if base_dir is None:
+        raise ValueError(f"{owner}: {kind} needs a config file or directory (got built-in default)")
+    target = (base_dir / ref).resolve()
+    try:
+        target.relative_to(base_dir.resolve())
+    except ValueError:
+        raise ValueError(f"{owner}: {kind} escapes the config directory: {ref!r}")
+    if not target.is_file():
+        raise ValueError(f"{owner}: {kind} not found: {target}")
+    return target.read_text()
+
+
 PROJECT_FILENAME = "devswarm.toml"
 
 
 def resolve_pipeline(
     explicit: str | Path | None, workspace_dir: str | Path | None = None,
 ) -> tuple[PipelineConfig, str]:
-    """Resolve which pipeline to run. Precedence: flag > workspace file > default.
+    """Resolve which pipeline to run. Precedence: flag > project dir > project file > default.
 
     Returns (config, source) with source like `explicit:<path>`, `project:<path>`
     or `default`. Raises ValueError (naming the file) for broken configs.
@@ -178,6 +222,10 @@ def resolve_pipeline(
         except Exception:
             root = None
         if root is not None:
+            project_dir = root / ".devswarm"
+            if (project_dir / "pipeline.toml").is_file():
+                toml = str(project_dir / "pipeline.toml")
+                return load_pipeline(project_dir, source=toml), f"project:{toml}"
             candidate = root / PROJECT_FILENAME
             if candidate.is_file():
                 return load_pipeline(candidate, source=str(candidate)), f"project:{candidate}"
@@ -185,14 +233,22 @@ def resolve_pipeline(
 
 
 def load_pipeline(path: str | Path | None, source: str = "<config>") -> PipelineConfig:
-    """Parse + validate a TOML pipeline file. Raises ValueError with actionable errors."""
+    """Parse + validate a TOML pipeline file or a `.devswarm/` directory.
+
+    Raises ValueError with actionable errors.
+    """
     if path is None:
-        return _parse(_default_text(), "<default>")
-    text = Path(path).expanduser().read_text()
-    return _parse(text, source or str(path))
+        return _parse(_default_text(), "<default>", None)
+    p = Path(path).expanduser()
+    if p.is_dir():
+        toml = p / "pipeline.toml"
+        if not toml.is_file():
+            raise ValueError(f"{p}: directory config needs pipeline.toml inside it")
+        return _parse(toml.read_text(), str(toml), p.resolve())
+    return _parse(p.read_text(), source or str(p), p.parent.resolve())
 
 
-def _parse(text: str, source: str) -> PipelineConfig:
+def _parse(text: str, source: str, base_dir: Path | None) -> PipelineConfig:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -201,5 +257,37 @@ def _parse(text: str, source: str) -> PipelineConfig:
         cfg = PipelineConfig.model_validate(data)
     except Exception as exc:
         raise ValueError(f"{source}: invalid pipeline config: {exc}") from exc
+    # prompt files: inline content now so downstream only sees plain strings
+    for a in cfg.agents:
+        if a.purpose and a.purpose_file:
+            raise ValueError(f"{source}: agent {a.name!r} sets both 'purpose' and 'purpose_file'")
+        if a.system_prompt and a.system_prompt_file:
+            raise ValueError(f"{source}: agent {a.name!r} sets both 'system_prompt' and 'system_prompt_file'")
+        if a.purpose_file:
+            a.purpose = _inline_file(base_dir, a.purpose_file, f"agent {a.name!r}", "purpose_file")
+        if a.system_prompt_file:
+            a.system_prompt = _inline_file(base_dir, a.system_prompt_file, f"agent {a.name!r}", "system_prompt_file")
+    known_servers = set(cfg.mcp.servers)
+    for a in cfg.agents:
+        for m in a.mcp:
+            if m not in known_servers:
+                raise ValueError(f"{source}: agent {a.name!r} uses unknown MCP server {m!r}")
+    # skills: inline SKILL.md content now so downstream only sees plain strings
+    skills_base = base_dir / "skills" if base_dir is not None else None
+    for a in cfg.agents:
+        docs: dict[str, str] = {}
+        for s in a.skills:
+            if skills_base is None:
+                raise ValueError(f"{source}: agent {a.name!r} skill {s!r} needs a config file or directory")
+            skill_file = (skills_base / s / "SKILL.md").resolve()
+            try:
+                skill_file.relative_to(base_dir.resolve())  # type: ignore[union-attr]
+            except ValueError:
+                raise ValueError(f"{source}: agent {a.name!r} skill {s!r} escapes the config directory")
+            if not skill_file.is_file():
+                raise ValueError(f"{source}: agent {a.name!r} skill {s!r} not found: {skill_file} "
+                                 f"(expected .devswarm/skills/{s}/SKILL.md)")
+            docs[s] = skill_file.read_text()
+        a.skill_docs = docs
     cfg.warnings = [*_default_warnings(cfg.agents), *cfg.warnings]
     return cfg

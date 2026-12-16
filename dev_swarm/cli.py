@@ -24,7 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--push", action="store_true", help="Allow push of the task branch (default: commit only).")
     r.add_argument("--model", default=None, help="pydantic-ai model string (unset = heuristic fallback).")
     r.add_argument("--store-dir", default=".dev_swarm_runs")
-    r.add_argument("--config", default=None, help="TOML pipeline config file (default: built-in flow).")
+    r.add_argument("--config", default=None, help="Pipeline config file or .devswarm/ dir (default: auto-discover, else built-in).")
 
     s = sub.add_parser("status", help="Show a recorded run result.")
     s.add_argument("run_id")
@@ -35,16 +35,16 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--port", type=int, default=8765)
     v.add_argument("--db", default=".dev_swarm.db", help="SQLite store path.")
     v.add_argument("--workers", type=int, default=4)
-    v.add_argument("--config", default=None, help="TOML pipeline config file (default: built-in flow).")
+    v.add_argument("--config", default=None, help="Pipeline config file or .devswarm/ dir (default: auto-discover, else built-in).")
     v.add_argument("--allowed-root", action="append", default=[],
                    help="Restrict POST /runs workspaces to this root. Repeatable.")
 
     g = sub.add_parser("validate-config", help="Check a TOML pipeline config file without running anything.")
     g.add_argument("file")
 
-    n = sub.add_parser("init", help="Scaffold a commented devswarm.toml in a workspace.")
+    n = sub.add_parser("init", help="Scaffold a .devswarm/ project directory.")
     n.add_argument("--dir", required=True, help="Target git repository directory.")
-    n.add_argument("--force", action="store_true", help="Overwrite an existing devswarm.toml.")
+    n.add_argument("--force", action="store_true", help="Overwrite an existing .devswarm/ or devswarm.toml.")
 
     b = sub.add_parser("submit", help="Submit a task to a running service (returns immediately).")
     b.add_argument("--task", required=True)
@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"warning: {w}")
         return 0
     if args.cmd == "init":
-        from .config import PROJECT_FILENAME
+        from .config import DEFAULT_SYSTEM_PROMPTS, PROJECT_FILENAME
 
         ws = Path(args.dir).expanduser()
         if not ws.is_dir():
@@ -97,22 +97,43 @@ def main(argv: list[str] | None = None) -> int:
         if not (ws / ".git").exists():
             print(f"invalid workspace: {args.dir} (not a git repository)", file=sys.stderr)
             return 2
-        dest = ws / PROJECT_FILENAME
-        if dest.exists() and not args.force:
-            print(f"refusing to overwrite existing {dest} (use --force)", file=sys.stderr)
+        dest_dir = ws / ".devswarm"
+        legacy = ws / PROJECT_FILENAME
+        if (dest_dir.exists() or legacy.exists()) and not args.force:
+            have = dest_dir if dest_dir.exists() else legacy
+            print(f"refusing to overwrite existing {have} (use --force)", file=sys.stderr)
             return 1
         from importlib import resources
 
         default = (resources.files("dev_swarm") / "default_pipeline.toml").read_text()
         header = (
-            "# devswarm.toml — this project's team and pipeline.\n"
-            "# Used automatically: explicit --config flag > this file > built-in default.\n"
-            "# Check it with: dev-swarm validate-config devswarm.toml\n"
-            "# Per-agent-step model override example:\n"
-            '#   [[steps]]\n#   name = "review"\n#   uses = "agent.reviewer"\n#   model = "openai-codex:gpt-5.6-luna"\n\n'
+            "# devswarm pipeline for this project (auto-discovered).\n"
+            "# Precedence: explicit --config flag > this directory > devswarm.toml > built-in default.\n"
+            "# Check it with: dev-swarm validate-config .devswarm\n"
+            "# MCP servers (optional): declare once, attach per agent with mcp = [\"name\"].\n"
+            '# [mcp.servers.github]\n# command = "docker"\n'
+            '# args = ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server", "stdio"]\n'
+            '# tools = ["list_issues"]  # omit to allow all server tools\n\n'
         )
-        dest.write_text(header + default)
-        print(f"wrote {dest}")
+        body = default
+        agents_dir = dest_dir / "agents"
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        for role in ("planner", "coder", "tester", "reviewer", "integrator"):
+            prompt = DEFAULT_SYSTEM_PROMPTS[role]
+            (agents_dir / f"{role}.md").write_text(prompt + "\n")
+            line = f'system_prompt = "{prompt}"'
+            if line in body:
+                body = body.replace(line, f'system_prompt_file = "agents/{role}.md"', 1)
+        (dest_dir / "pipeline.toml").write_text(header + body)
+        example = dest_dir / "skills" / "example"
+        example.mkdir(parents=True, exist_ok=True)
+        (example / "SKILL.md").write_text(
+            "# Example skill\n\n"
+            "Skills are markdown packs an agent reads as part of its system prompt.\n"
+            "Attach with `skills = [\"example\"]` on any agent.\n\n"
+            "Write conventions, checklists, or domain knowledge here.\n"
+        )
+        print(f"wrote {dest_dir}/pipeline.toml + agents/*.md + skills/example/SKILL.md")
         return 0
     if args.cmd == "submit":
         if not Path(args.dir).expanduser().is_dir():

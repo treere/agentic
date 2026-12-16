@@ -8,7 +8,7 @@ from .. import tools_git
 from ..config import DEFAULT_SYSTEM_PROMPTS
 from ..models import CodeChange, Plan, ReviewVerdict, TestReport
 from ..observability import span
-from .base import AgentContext, resolve_model, resolve_prompt, try_llm
+from .base import AgentContext, run_agent_llm
 
 
 class _ReviewLLM(BaseModel):
@@ -37,11 +37,7 @@ def review(
             f"Diff stat:\n{diff}\nStatus:\n{dirty}\nTest output:\n{report.output_tail[-2000:]}\n"
             "Approve only if the change is minimal and verified."
         )
-        llm = try_llm(
-            _ReviewLLM,
-            resolve_prompt(ctx, DEFAULT_SYSTEM_PROMPTS["reviewer"]),
-            prompt, resolve_model(ctx),
-        )
+        llm = run_agent_llm(ctx, _ReviewLLM, prompt, DEFAULT_SYSTEM_PROMPTS["reviewer"])
         if llm is not None:
             return ReviewVerdict(approved=llm.approved, comments=llm.comments)
         if "nothing to commit" in dirty and not diff and not change.changed_files:

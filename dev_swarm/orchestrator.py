@@ -264,7 +264,7 @@ def run_pipeline(
                     return _cancelled(result, history)
                 step = pipeline.steps[idx]
                 ctx = AgentContext(ws=ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
-                                   step=step)
+                                   step=step, mcp_servers=pipeline.mcp.servers)
                 go(_step_phase(step, pipeline))
                 if step.uses == "fail":
                     outcome = StepOutcome(ok=False, feedback=step.message or "aborted by pipeline",
@@ -280,6 +280,9 @@ def run_pipeline(
                     outcome = _run_agent_step(role, agent_name, ctx, run_ctx, result, roles, pipeline)
                 if outcome.ok:
                     run_ctx.feedback = ""
+                    for w in ctx.runtime_warnings:
+                        if w not in result.warnings:
+                            result.warnings.append(w)
                     idx += 1
                     continue
                 # cancellation cuts through retry/failure handling
@@ -287,6 +290,9 @@ def run_pipeline(
                     return _cancelled(result, history)
                 # failure: route or abort
                 run_ctx.feedback = outcome.feedback
+                for w in ctx.runtime_warnings:
+                    if w not in result.warnings:
+                        result.warnings.append(w)
                 budget = step.retry if step.retry is not None else config.max_iterations
                 if (step.on_fail == "abort" or step_jumps.get(step.name, 0) >= budget
                         or jumps_total >= config.max_iterations):

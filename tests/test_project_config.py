@@ -133,11 +133,15 @@ def test_step_model_beats_agent_beats_run():
 
 
 def test_init_scaffolds_validates_and_protects(git_repo: Path):
-    dest = git_repo / PROJECT_FILENAME
+    dest = git_repo / ".devswarm"
     assert cli_main(["init", "--dir", str(git_repo)]) == 0
-    assert dest.is_file()
+    assert (dest / "pipeline.toml").is_file()
+    assert sorted(p.stem for p in (dest / "agents").glob("*.md")) == [
+        "coder", "integrator", "planner", "reviewer", "tester"]
+    assert (dest / "skills" / "example" / "SKILL.md").is_file()
     cfg = load_pipeline(dest)  # scaffold passes validation
     assert len(cfg.steps) == 5
+    assert len(cfg.agents) == 5
     assert cli_main(["init", "--dir", str(git_repo)]) == 1  # refuse overwrite
     assert cli_main(["init", "--dir", str(git_repo), "--force"]) == 0
     assert cli_main(["init", "--dir", "/nope/missing"]) == 2

@@ -4,36 +4,40 @@
 TBD - created by archiving change project-config. Update Purpose after archive.
 ## Requirements
 ### Requirement: Declare the pipeline inside the project
-The system SHALL look for a `devswarm.toml` file in the workspace root and use it as that project's pipeline and agent configuration when no explicit `--config` is given.
+The system SHALL look for project configuration in the workspace root — a `.devswarm/` directory first, then a `devswarm.toml` file — and use it as that project's pipeline and agent configuration when no explicit `--config` is given.
 
 #### Scenario: Project file drives the run
 - **WHEN** a workspace contains a valid `devswarm.toml` and no explicit config is provided
 - **THEN** the run executes that project's pipeline and agents
 
+#### Scenario: Project directory takes precedence over the file
+- **WHEN** a workspace contains both `.devswarm/pipeline.toml` and `devswarm.toml` and no explicit config is provided
+- **THEN** the run executes the directory's pipeline
+
 #### Scenario: No project file falls back to default
-- **WHEN** a workspace contains no `devswarm.toml` and no explicit config is provided
+- **WHEN** a workspace contains no `.devswarm/` and no `devswarm.toml` and no explicit config is provided
 - **THEN** the run executes the built-in default pipeline, exactly as before
 
 #### Scenario: Broken project file fails fast
-- **WHEN** the workspace `devswarm.toml` is unparseable or invalid
+- **WHEN** the workspace `.devswarm/pipeline.toml` or `devswarm.toml` is unparseable or invalid
 - **THEN** the submit fails before anything runs, naming the file path and the reason (CLI exit non-zero / HTTP 422), never silently falling back
 
 ### Requirement: Scaffold a project config with init
-The system SHALL provide `dev-swarm init --dir REPO` writing a commented starter `devswarm.toml` (mirroring the default pipeline), refusing to overwrite an existing file unless `--force` is given.
+The system SHALL provide `dev-swarm init --dir REPO` writing a commented starter `.devswarm/` directory (pipeline mirroring the default flow plus one prompt file per agent), refusing to overwrite existing project config unless `--force` is given.
 
 #### Scenario: Init creates the starter file
-- **WHEN** a user runs init on a workspace without `devswarm.toml`
-- **THEN** the file is created and validate-config passes on it
+- **WHEN** a user runs init on a workspace without project config
+- **THEN** the directory layout is created and validate-config passes on it
 
 #### Scenario: Init refuses to overwrite
-- **WHEN** a user runs init on a workspace that already has `devswarm.toml` without `--force`
-- **THEN** the command exits non-zero and the existing file is untouched
+- **WHEN** a user runs init on a workspace that already has project config without `--force`
+- **THEN** the command exits non-zero and the existing files are untouched
 
 ### Requirement: Resolve per submit and record the source
-The system SHALL resolve the pipeline at submit time (explicit flag, else project file, else default), snapshot it for the run, and record the source (`explicit:<path>`, `project:<path>`, `default`) on the run record visible via the API and UI.
+The system SHALL resolve the pipeline at submit time (explicit flag, else project directory, else project file, else default), snapshot it for the run, and record the source (`explicit:<path>`, `project:<path>`, `default`) on the run record visible via the API and UI.
 
 #### Scenario: One service serves two configured projects
-- **WHEN** two submits target workspaces with different `devswarm.toml` files
+- **WHEN** two submits target workspaces with different project configs
 - **THEN** each run executes its own workspace's pipeline
 
 #### Scenario: Run shows its config source

@@ -15,6 +15,9 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
+# Overridable in tests to avoid real MCP servers (run_with_mcp_servers(factory=...)).
+MCP_FACTORY = None
+
 
 @dataclass
 class AgentContext:
@@ -25,6 +28,15 @@ class AgentContext:
     agent_def: AgentDef | None = None
     cancel: threading.Event | None = None
     step: StepDef | None = None
+    mcp_servers: dict = field(default_factory=dict)
+    runtime_warnings: list[str] = field(default_factory=list)
+
+
+def _warn(ctx: AgentContext, message: str) -> None:
+    try:
+        ctx.runtime_warnings.append(message)
+    except Exception:
+        pass
 
 
 def resolve_model(ctx: AgentContext) -> str | None:
@@ -56,3 +68,39 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None) -
         return agent.run_sync(prompt).output
     except Exception:
         return None
+
+
+def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_system: str) -> T | None:
+    """Model call honoring MCP attach: with servers + model, run via toolsets (async).
+
+    Returns None when no model is configured (caller falls back to heuristics).
+    MCP packages missing -> warn + plain call. Server failures raise (step fails).
+    """
+    from ..config import MCPServerDef
+
+    model = resolve_model(ctx)
+    agent_def = getattr(ctx, "agent_def", None)
+    wanted: list[str] = list(getattr(agent_def, "mcp", None) or [])
+    if not model:
+        if wanted:
+            _warn(ctx, "mcp servers requested but no model is configured; continuing without tools")
+        return None
+    system = resolve_prompt(ctx, default_system)
+    skill_docs: dict = dict(getattr(agent_def, "skill_docs", None) or {})
+    if skill_docs:
+        skills_text = "\n\n".join(f"## Skill: {name}\n{doc}" for name, doc in skill_docs.items())
+        system = f"{system}\n\n# Skills\n\n{skills_text}"
+    if not wanted:
+        return try_llm(output_type, system, prompt, model)
+    available: dict[str, MCPServerDef] = getattr(ctx, "mcp_servers", None) or {}
+    missing = [n for n in wanted if n not in available]
+    if missing:
+        raise RuntimeError(f"unknown MCP servers: {missing}")
+    try:
+        from ..mcp import MCPUnavailable, run_with_mcp_servers
+
+        return run_with_mcp_servers(output_type, system, prompt, model,
+                                    {n: available[n] for n in wanted}, factory=MCP_FACTORY)
+    except MCPUnavailable as exc:
+        _warn(ctx, f"mcp unavailable, continuing without tools: {exc}")
+        return try_llm(output_type, system, prompt, model)
