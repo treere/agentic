@@ -72,3 +72,21 @@ The system SHALL provide `dev-swarm approve <run_id>` (with a reject option) aga
 - **WHEN** an operator runs the approve command for a waiting run
 - **THEN** that run's gate resolves with the chosen decision
 
+### Requirement: Launch the MCP control server from the CLI
+The system SHALL provide a `mcp` subcommand (and a `dev-swarm-mcp` console script) accepting `--db`, repeatable `--allowed-root`, optional `--config`, and transport selection (`--transport stdio|http`, `--host`, `--port`), starting the control MCP server with those settings.
+
+#### Scenario: Operator launches stdio server for a client
+- **WHEN** an operator or MCP client runs the mcp command with an allowed root
+- **THEN** the server starts on stdio ready for tool calls
+
+#### Scenario: MCP dependency missing
+- **WHEN** the `mcp` package is unavailable
+- **THEN** the command exits non-zero with an install hint instead of a traceback
+
+### Requirement: Non-loopback serve requires a token
+The `serve` command SHALL refuse a non-loopback `--host` unless `DEV_SWARM_TOKEN` is set. Loopback binds are unchanged. `--workers` SHALL size the executor pool.
+
+#### Scenario: LAN bind without token
+- **WHEN** an operator runs serve with `--host 0.0.0.0` and no token env
+- **THEN** the command exits non-zero with an explanatory message
+
