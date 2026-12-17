@@ -78,6 +78,7 @@ class AgentDef(BaseModel):
     model: str | None = None
     tools: list[str] = Field(default_factory=list)
     native_tools: Literal["auto", "on", "off"] = "auto"  # custom-endpoint tool probe mode
+    fallback_model: str | None = None  # ModelFallback target on API/empty-response errors
     mcp: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
     skill_docs: dict[str, str] = Field(default_factory=dict, exclude=True)

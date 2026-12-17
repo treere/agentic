@@ -66,7 +66,8 @@ def run_with_mcp_servers(output_type: type, system: str, prompt: str, model: str
                          session_id: str | None = None, usage_sink: list | None = None,
                          extra_toolsets: list | None = None, deps=None,
                          message_history: list | None = None, history_sink: list | None = None,
-                         cancel_event=None):
+                         cancel_event=None, fallback_model: str | None = None,
+                         usage_limits=None):
     """Run one pydantic-ai agent call with MCP toolsets attached (async)."""
     import asyncio
 
@@ -81,12 +82,14 @@ def run_with_mcp_servers(output_type: type, system: str, prompt: str, model: str
         try:
             agent = build_agent(output_type, system, model, toolsets=toolsets,
                                 session_id=session_id,
-                                deps_type=type(deps) if deps is not None else None)
+                                deps_type=type(deps) if deps is not None else None,
+                                fallback_model=fallback_model)
         except ImportError as exc:
             raise MCPUnavailable(f"pydantic-ai is not installed ({exc})")
         with cancellation_bridge(cancel_event) as token:
             result = await agent.run(prompt, message_history=message_history or None,
-                                     deps=deps, cancellation_token=token)
+                                     deps=deps, cancellation_token=token,
+                                     usage_limits=usage_limits)
         if history_sink is not None and hasattr(result, "all_messages"):
             history_sink[:] = result.all_messages()
         if usage_sink is not None:

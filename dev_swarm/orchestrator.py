@@ -94,6 +94,29 @@ class _RunContext:
     histories: dict[str, list] = field(default_factory=dict)  # per-agent message histories
 
 
+def _trim_history(hist: list, max_turns: int = 20) -> None:
+    """Bound a per-agent history to first + most-recent complete turns, in place.
+
+    Turns are grouped request..response so a tool call is never split from
+    its result (providers reject orphaned tool returns).
+    """
+    if len(hist) < 4:
+        return
+    turns: list[list] = []
+    current: list = []
+    for msg in hist:
+        current.append(msg)
+        if type(msg).__name__ == "ModelResponse":
+            turns.append(current)
+            current = []
+    if current:
+        turns.append(current)
+    if len(turns) <= max_turns:
+        return
+    kept = [turns[0]] + turns[-(max_turns - 1):]
+    hist[:] = [msg for turn in kept for msg in turn]
+
+
 def _stamp(result: RunResult) -> None:
     """Stamp finished_at at a terminal exit (durations must be real)."""
     from datetime import datetime, timezone
@@ -455,7 +478,7 @@ def run_pipeline(
     run_id: str | None = None, roles: Roles | None = None,
     cancel: threading.Event | None = None, pipeline_source: str = "",
     memory_digest: str = "",
-    approval_waiter=None,
+    approval_waiter=None, store=None,
 ) -> RunResult:
     roles = roles or Roles()
     result = RunResult(task=task, workspace_dir=str(workspace_dir))
@@ -557,12 +580,14 @@ def run_pipeline(
                         _attempt(run_ctx, step.name, "gate", False, "rejected by human")
                         return _fail(result, history,
                                      f"approval rejected at step {step.name!r}", ws=exec_ws)
+                _hist = run_ctx.histories.setdefault(step.agent_name() or step.name, [])
+                _trim_history(_hist)
                 ctx = AgentContext(ws=exec_ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
                                    step=step, mcp_servers=pipeline.mcp.servers,
                                    extra_context=recent_command_context(run_ctx),
                                    memory_digest=run_ctx.memory_digest,
-                                   message_history=run_ctx.histories.setdefault(
-                                       step.agent_name() or step.name, []))
+                                   message_history=_hist,
+                                   memory_store=store)
                 go(_step_phase(step, pipeline))
                 _t0 = time.monotonic()
                 _usage0 = len(getattr(ctx, "token_usage", None) or [])
@@ -636,14 +661,14 @@ def run_orchestration(
     task: str, workspace_dir: str, config: RunConfig, run_id: str | None = None,
     roles: Roles | None = None, pipeline: PipelineConfig | None = None,
     cancel: threading.Event | None = None, pipeline_source: str = "",
-    memory_digest: str = "", approval_waiter=None,
+    memory_digest: str = "", approval_waiter=None, store=None,
 ) -> RunResult:
     if pipeline is None:
         pipeline, resolved = resolve_pipeline(None, workspace_dir)
         pipeline_source = pipeline_source or resolved
     return run_pipeline(task, workspace_dir, config, pipeline, run_id=run_id, roles=roles,
                         cancel=cancel, pipeline_source=pipeline_source, memory_digest=memory_digest,
-                        approval_waiter=approval_waiter)
+                        approval_waiter=approval_waiter, store=store)
 
 
 def _cancelled(result: RunResult, history: list[str], ws: Workspace | None = None) -> RunResult:

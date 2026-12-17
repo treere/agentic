@@ -35,6 +35,7 @@ class AgentContext:
     memory_digest: str = ""
     token_usage: list[tuple[int, int]] = field(default_factory=list)
     message_history: list = field(default_factory=list)  # per-agent conversation, harvested in place
+    memory_store: object | None = None  # RunStore when a memory layer is bound to the run
 
 
 def _warn(ctx: AgentContext, message: str) -> None:
@@ -67,7 +68,8 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
             toolsets: list | None = None, deps=None,
             message_history: list | None = None, history_sink: list | None = None,
             cancel_event: threading.Event | None = None,
-            native_tools: str = "auto") -> T | None:
+            native_tools: str = "auto", fallback_model: str | None = None,
+            usage_limits=None) -> T | None:
     """Try a real pydantic-ai call. Returns None when unavailable (no model/package/key).
 
     Explicit misconfiguration (ModelConfigError) and operator cancellation
@@ -86,7 +88,7 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
         return None
     from pydantic_ai import RunCancelled
 
-    from ..llm import (TOOLS_UNSUPPORTED, ModelConfigError, _is_compat_failure,
+    from ..llm import (STRUCTURED_UNSUPPORTED, TOOLS_UNSUPPORTED, ModelConfigError, _is_compat_failure,
                       build_agent, cancellation_bridge, is_custom,
                       run_custom_text, usage_tuple)
     from ..observability import log
@@ -97,9 +99,11 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
             def _structured_call():
                 agent = build_agent(output_type, system, model, session_id=session_id,
                                     toolsets=toolsets,
-                                    deps_type=type(deps) if deps is not None else None)
+                                    deps_type=type(deps) if deps is not None else None,
+                                    fallback_model=fallback_model)
                 result = agent.run_sync(prompt, message_history=message_history or None,
-                                        deps=deps, cancellation_token=token)
+                                        deps=deps, cancellation_token=token,
+                                        usage_limits=usage_limits)
                 if history_sink is not None and hasattr(result, "all_messages"):
                     history_sink[:] = result.all_messages()
                 if usage_sink is not None:
@@ -109,11 +113,40 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
                 return result.output
 
             if is_custom(model):
-                probe = (bool(toolsets) and native_tools != "off"
-                         and model not in TOOLS_UNSUPPORTED)
-                if probe:
+                # Degradation ladder: structured+tools -> prompted+tools -> text.
+                # Compat failures are remembered per stage (see llm sets);
+                # transient failures degrade this call only.
+                if bool(toolsets) and native_tools != "off" and model not in TOOLS_UNSUPPORTED:
+                    if model not in STRUCTURED_UNSUPPORTED:
+                        try:
+                            return _structured_call()
+                        except (ModelConfigError, RunCancelled):
+                            raise
+                        except Exception as exc:
+                            if native_tools == "on":
+                                raise
+                            if _is_compat_failure(exc):
+                                STRUCTURED_UNSUPPORTED.add(model)
+                                log.warning(
+                                    "custom model %s rejected structured tool output (%s); "
+                                    "retrying with prompted output + tools", model, exc)
                     try:
-                        return _structured_call()
+                        from pydantic_ai import PromptedOutput
+
+                        agent = build_agent(PromptedOutput(output_type), system, model,
+                                            session_id=session_id, toolsets=toolsets,
+                                            deps_type=type(deps) if deps is not None else None,
+                                            fallback_model=fallback_model)
+                        result = agent.run_sync(prompt, message_history=message_history or None,
+                                                deps=deps, cancellation_token=token,
+                                                usage_limits=usage_limits)
+                        if history_sink is not None and hasattr(result, "all_messages"):
+                            history_sink[:] = result.all_messages()
+                        if usage_sink is not None:
+                            u = usage_tuple(result)
+                            if u is not None:
+                                usage_sink.append(u)
+                        return result.output
                     except (ModelConfigError, RunCancelled):
                         raise
                     except Exception as exc:
@@ -129,7 +162,9 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
                                        usage_sink=usage_sink,
                                        message_history=message_history,
                                        history_sink=history_sink,
-                                       cancellation_token=token)
+                                       cancellation_token=token,
+                                       usage_limits=usage_limits,
+                                       fallback_model=fallback_model)
             return _structured_call()
     except (ModelConfigError, RunCancelled):
         raise
@@ -165,20 +200,40 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
     role = getattr(agent_def, "role", None)
     _rt = getattr(agent_def, "resolved_tools", None)
     granted = _rt() if callable(_rt) else list(getattr(agent_def, "tools", None) or [])
-    if role in ("planner", "coder") and "read" in granted and getattr(ctx, "ws", None) is not None:
+    _store = getattr(ctx, "memory_store", None)
+    _writer = None
+    if _store is not None and getattr(ctx, "ws", None) is not None:
+        _ws_root, _rid = str(ctx.ws.root), getattr(ctx, "run_id", "")
+        _writer = lambda content, tags: _store.add_memory(_ws_root, content, tags, _rid)  # noqa: E731
+    if role in ("planner", "coder") and getattr(ctx, "ws", None) is not None \
+            and ("read" in granted or _writer is not None):
         from ..agent_tools import build_read_toolset
 
-        read_toolsets = [build_read_toolset()]
+        read_toolsets = [build_read_toolset(writer=_writer, include_read="read" in granted)]
         deps = getattr(ctx, "ws", None)
+        if _writer is not None:
+            system += ("\n\nYou have a `remember` tool: record durable repo facts "
+                       "(conventions, gotchas, decisions) worth recalling in future runs. "
+                       "Use it sparingly, one fact per call.")
     history = getattr(ctx, "message_history", None) or []
     cancel_event = getattr(ctx, "cancel", None)
+    fallback_model = getattr(agent_def, "fallback_model", None)
+    try:
+        from pydantic_ai import UsageLimits
+
+        usage_limits = UsageLimits(
+            total_tokens_limit=getattr(ctx.config, "max_tokens", 0) or None,
+            tool_calls_limit=100)
+    except Exception:
+        usage_limits = None
     native_mode = getattr(agent_def, "native_tools", "auto") or "auto"
     if not wanted:
         return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
                           usage_sink=getattr(ctx, 'token_usage', None),
                           toolsets=read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
-                          cancel_event=cancel_event, native_tools=native_mode)
+                          cancel_event=cancel_event, native_tools=native_mode,
+                          fallback_model=fallback_model, usage_limits=usage_limits)
     from ..llm import is_custom
 
     if is_custom(model):
@@ -187,7 +242,8 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                           usage_sink=getattr(ctx, 'token_usage', None),
                           toolsets=read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
-                          cancel_event=cancel_event, native_tools=native_mode)
+                          cancel_event=cancel_event, native_tools=native_mode,
+                          fallback_model=fallback_model, usage_limits=usage_limits)
     available: dict[str, MCPServerDef] = getattr(ctx, "mcp_servers", None) or {}
     missing = [n for n in wanted if n not in available]
     if missing:
@@ -202,11 +258,13 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                                     extra_toolsets=read_toolsets,
                                     deps=deps,
                                     message_history=history, history_sink=history,
-                                    cancel_event=cancel_event)
+                                    cancel_event=cancel_event, fallback_model=fallback_model,
+                                    usage_limits=usage_limits)
     except MCPUnavailable as exc:
         _warn(ctx, f"mcp unavailable, continuing without tools: {exc}")
         return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
                           usage_sink=getattr(ctx, 'token_usage', None),
                           toolsets=read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
-                          cancel_event=cancel_event, native_tools=native_mode)
+                          cancel_event=cancel_event, native_tools=native_mode,
+                          fallback_model=fallback_model, usage_limits=usage_limits)

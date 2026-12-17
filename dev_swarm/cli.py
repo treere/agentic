@@ -415,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "db", None):
         from .memory import digest_from_db
 
-        digest = digest_from_db(args.db, str(ws))
+        digest = digest_from_db(args.db, str(ws), task=args.task)
     waiter = (lambda _rid, _step: "auto_approve") if args.skip_approvals else _stdin_approval_waiter
     res = run_task(args.task, str(ws), config, pipeline=pipeline, pipeline_source=source,
                    memory_digest=digest, approval_waiter=waiter)

@@ -37,6 +37,9 @@ CUSTOM_PREFIXES = ("custom:", "openai-compat:")
 # Custom models whose gateway rejected native tool calls (compat-class
 # failures only): later calls go straight to the text path. Per-process.
 TOOLS_UNSUPPORTED: set[str] = set()
+# Models whose gateway rejected the structured-output stage but may still
+# accept PromptedOutput with tools: later calls start at the prompted stage.
+STRUCTURED_UNSUPPORTED: set[str] = set()
 
 
 def _is_compat_failure(exc: BaseException) -> bool:
@@ -129,7 +132,7 @@ def cancellation_bridge(cancel_event: threading.Event | None) -> Iterator[object
 def run_custom_text(output_type: type, system: str, prompt: str, model: str,
                     session_id: str | None = None, usage_sink: list | None = None,
                     message_history: list | None = None, history_sink: list | None = None,
-                    cancellation_token=None):
+                    cancellation_token=None, usage_limits=None, fallback_model=None):
     """Run a custom-endpoint model without tool calling (many gateways only
     accept tool_choice="auto"): ask for JSON matching the output schema and
     validate it. Returns the validated object, or None when unparsable."""
@@ -144,9 +147,11 @@ def run_custom_text(output_type: type, system: str, prompt: str, model: str,
         + "\n\nRespond with ONLY a JSON object matching this schema, no other text:\n"
         + json.dumps(schema)
     )
-    agent = build_agent(str, instruction, model, session_id=session_id)
+    agent = build_agent(str, instruction, model, session_id=session_id,
+                        fallback_model=fallback_model)
     result = agent.run_sync(prompt, message_history=message_history or None,
-                            cancellation_token=cancellation_token)
+                            cancellation_token=cancellation_token,
+                            usage_limits=usage_limits)
     if history_sink is not None and hasattr(result, "all_messages"):
         history_sink[:] = result.all_messages()
     if usage_sink is not None:
@@ -169,8 +174,21 @@ def _llm_timeout() -> float:
         return 300.0
 
 
+def _resilience_capabilities(fallback_model: str | None) -> list:
+    """Retry transient model errors; optionally fall back to another model."""
+    try:
+        from pydantic_ai.capabilities import ModelFallback, RetryOnModelErrors
+    except Exception:
+        return []  # capabilities unavailable (partial installs/test fakes)
+    caps: list = [RetryOnModelErrors()]
+    if fallback_model:
+        caps.append(ModelFallback(fallback_model))
+    return caps
+
+
 def build_agent(output_type: type, system: str, model: str, toolsets: list | None = None,
-                session_id: str | None = None, deps_type: type | None = None):
+                session_id: str | None = None, deps_type: type | None = None,
+                fallback_model: str | None = None):
     """Build a pydantic-ai agent for *model* (custom endpoint or stock string)."""
     if not is_custom(model):
         from pydantic_ai import Agent  # type: ignore
@@ -179,7 +197,8 @@ def build_agent(output_type: type, system: str, model: str, toolsets: list | Non
         # the run (and its workspace lock) and ignores operator cancel.
         extra = {"deps_type": deps_type} if deps_type is not None else {}
         return Agent(model, output_type=output_type, system_prompt=system,  # type: ignore[arg-type]
-                     toolsets=toolsets or [], model_settings={"timeout": _llm_timeout()}, **extra)
+                     toolsets=toolsets or [], model_settings={"timeout": _llm_timeout()},
+                     capabilities=_resilience_capabilities(fallback_model), **extra)
     base_url = _base_url()
     if not base_url:
         raise ModelConfigError(
@@ -219,4 +238,5 @@ def build_agent(output_type: type, system: str, model: str, toolsets: list | Non
 
     extra = {"deps_type": deps_type} if deps_type is not None else {}
     return Agent(instance, output_type=output_type, system_prompt=system,  # type: ignore[arg-type]
-                 toolsets=toolsets or [], model_settings=settings, **extra)
+                 toolsets=toolsets or [], model_settings=settings,
+                 capabilities=_resilience_capabilities(fallback_model), **extra)

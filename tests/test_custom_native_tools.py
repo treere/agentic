@@ -40,10 +40,22 @@ class _FakeStructuredAgent:
         return SimpleNamespace(output=_R(answer="OK"), all_messages=lambda: ["hist-msg"])
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, record: dict, exc: BaseException | None):
+def _install(monkeypatch: pytest.MonkeyPatch, record: dict, exc: BaseException | None,
+             prompted_exc: BaseException | None = None):
+    from pydantic_ai import PromptedOutput
+
+    class _FakePromptedAgent(_FakeStructuredAgent):
+        def run_sync(self, prompt, **kwargs):
+            self.record["prompted_calls"] = self.record.get("prompted_calls", 0) + 1
+            if self.exc is not None:
+                raise self.exc
+            return SimpleNamespace(output=_R(answer="OK"), all_messages=lambda: ["hist-msg"])
+
     def fake_build_agent(output_type, system, model, **kwargs):
         if output_type is str:
             return _FakeTextAgent(record)
+        if isinstance(output_type, PromptedOutput):
+            return _FakePromptedAgent(record, prompted_exc)
         return _FakeStructuredAgent(record, exc)
 
     monkeypatch.setattr(llm_mod, "build_agent", fake_build_agent)
@@ -53,20 +65,40 @@ def _install(monkeypatch: pytest.MonkeyPatch, record: dict, exc: BaseException |
 @pytest.fixture(autouse=True)
 def _clean_unsupported():
     llm_mod.TOOLS_UNSUPPORTED.clear()
+    llm_mod.STRUCTURED_UNSUPPORTED.clear()
     yield
     llm_mod.TOOLS_UNSUPPORTED.clear()
+    llm_mod.STRUCTURED_UNSUPPORTED.clear()
 
 
-def test_compat_failure_degrades_and_is_remembered(monkeypatch: pytest.MonkeyPatch):
-    record = _install(monkeypatch, {}, ModelHTTPError(400, "custom:probe-a", "bad tool def"))
+def test_compat_failure_degrades_through_stages_and_is_remembered(monkeypatch: pytest.MonkeyPatch):
+    exc = ModelHTTPError(400, "custom:probe-a", "bad tool def")
+    record = _install(monkeypatch, {}, exc, prompted_exc=exc)
     out = try_llm(_R, "sys", "hi", "custom:probe-a", toolsets=[object()])
-    assert out == _R(answer="OK")  # completed via text path
+    assert out == _R(answer="OK")  # completed via text path after both stages
+    assert record["structured_calls"] == 1 and record["prompted_calls"] == 1
+    assert "custom:probe-a" in llm_mod.STRUCTURED_UNSUPPORTED
     assert "custom:probe-a" in llm_mod.TOOLS_UNSUPPORTED
-    # second call: no re-probe, straight to text
+    # second call: no re-probe at either stage, straight to text
     out2 = try_llm(_R, "sys", "hi", "custom:probe-a", toolsets=[object()])
     assert out2 == _R(answer="OK")
-    assert record["structured_calls"] == 1
+    assert record["structured_calls"] == 1 and record["prompted_calls"] == 1
     assert record["text_calls"] == 2
+
+
+def test_prompted_stage_succeeds_after_structured_rejection(monkeypatch: pytest.MonkeyPatch):
+    record = _install(monkeypatch, {},
+                      ModelHTTPError(400, "custom:probe-p", "named tool_choice unsupported"),
+                      prompted_exc=None)
+    out = try_llm(_R, "sys", "hi", "custom:probe-p", toolsets=[object()])
+    assert out == _R(answer="OK")
+    assert record["structured_calls"] == 1 and record["prompted_calls"] == 1
+    assert record.get("text_calls", 0) == 0
+    assert "custom:probe-p" in llm_mod.STRUCTURED_UNSUPPORTED
+    assert "custom:probe-p" not in llm_mod.TOOLS_UNSUPPORTED
+    # second call starts at the prompted stage
+    try_llm(_R, "sys", "hi", "custom:probe-p", toolsets=[object()])
+    assert record["structured_calls"] == 1 and record["prompted_calls"] == 2
 
 
 def test_transient_failure_degrades_but_not_remembered(monkeypatch: pytest.MonkeyPatch):
@@ -74,8 +106,9 @@ def test_transient_failure_degrades_but_not_remembered(monkeypatch: pytest.Monke
     out = try_llm(_R, "sys", "hi", "custom:probe-b", toolsets=[object()])
     assert out == _R(answer="OK")
     assert "custom:probe-b" not in llm_mod.TOOLS_UNSUPPORTED
+    assert "custom:probe-b" not in llm_mod.STRUCTURED_UNSUPPORTED
     try_llm(_R, "sys", "hi", "custom:probe-b", toolsets=[object()])
-    assert record["structured_calls"] == 2  # probes again next call
+    assert record["structured_calls"] == 2  # probes again next call (stage 1 per call)
 
 
 def test_cancel_never_degrades(monkeypatch: pytest.MonkeyPatch):

@@ -219,6 +219,11 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         except ValueError as exc:
             raise HTTPException(409, str(exc))
 
+    @app.get("/health")
+    def health() -> dict[str, Any]:
+        return {"status": "ok", "version": app.version,
+                "active_runs": executor.active_count()}
+
     @app.get("/")
     def index() -> FileResponse:
         return FileResponse(UI_DIR / "index.html")

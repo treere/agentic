@@ -14,6 +14,7 @@ from pathlib import Path
 from pydantic_ai import FunctionToolset, RunContext
 
 from . import tools_fs
+from .observability import redact
 from .workspace import Workspace
 
 _READ_CAP = 20_000
@@ -26,7 +27,7 @@ def read_file(ctx: RunContext[Workspace], path: str) -> str:
     """Read a text file in the workspace (bounded to 20000 chars)."""
     target = ctx.deps.resolve(path)
     with target.open("r", encoding="utf-8", errors="replace") as fh:
-        return fh.read(_READ_CAP + 1)[:_READ_CAP]
+        return redact(fh.read(_READ_CAP + 1)[:_READ_CAP])
 
 
 def list_files(ctx: RunContext[Workspace], pattern: str = "**/*") -> list[str]:
@@ -68,10 +69,31 @@ def grep(ctx: RunContext[Workspace], pattern: str, path: str = "") -> str:
             if rx.search(line):
                 hits.append(f"{rel}:{lineno}: {line.strip()[:200]}")
                 if len(hits) >= _GREP_MAX_LINES:
-                    return "\n".join(hits)
-    return "\n".join(hits) if hits else "(no matches)"
+                    return redact("\n".join(hits))
+    return redact("\n".join(hits)) if hits else "(no matches)"
 
 
-def build_read_toolset() -> FunctionToolset[Workspace]:
-    """Fresh read-only toolset bound to deps=Workspace at call time."""
-    return FunctionToolset([read_file, list_files, grep])
+def make_remember_tool(writer):
+    """Build the `remember` tool persisting via *writer(content, tags) -> entry id*."""
+
+    def remember(ctx: RunContext[Workspace], content: str, tags: str = "") -> str:
+        """Record a durable project-memory entry (decision, convention, gotcha) for future runs in this repo."""
+        text = (content or "").strip()
+        if not text:
+            raise ValueError("content must not be empty")
+        entry_id = writer(text[:500], [t.strip() for t in tags.split(",") if t.strip()])
+        return f"remembered (entry {entry_id})"
+
+    return remember
+
+
+def build_read_toolset(writer=None, include_read: bool = True) -> FunctionToolset[Workspace]:
+    """Fresh toolset bound to deps=Workspace at call time.
+
+    Read tools are included when *include_read*; the `remember` write-back
+    tool is included when a memory *writer* callable is supplied.
+    """
+    tools: list = [read_file, list_files, grep] if include_read else []
+    if writer is not None:
+        tools.append(make_remember_tool(writer))
+    return FunctionToolset(tools)

@@ -128,6 +128,11 @@ class ControlPlane:
             raise ValueError(str(exc)) from exc
         return {"run_id": new_id}
 
+    def memory_list(self, project_id: str | None = None, workspace: str | None = None,
+                    limit: int = 100) -> list[dict[str, Any]]:
+        path = self._resolve_project_path(project_id, workspace)
+        return self.store.list_memory(path, limit=max(1, min(limit, 500)))
+
     def run_approve(self, run_id: str, decision: str) -> dict[str, Any]:
         if decision not in ("approve", "reject"):
             raise ValueError(f"decision must be 'approve' or 'reject', got {decision!r}")
@@ -257,6 +262,12 @@ def create_mcp_server(store_path: str | Path = ".dev_swarm.db",
     def run_retry(run_id: str) -> dict[str, Any]:
         """Resubmit a finished run with its stored parameters; returns the new run_id."""
         return plane.run_retry(run_id)
+
+    @tool(read_only=True)
+    def memory_list(project_id: str | None = None, workspace: str | None = None,
+                    limit: int = 100) -> list[dict[str, Any]]:
+        """List a project's memory entries, newest first (bounded)."""
+        return plane.memory_list(project_id=project_id, workspace=workspace, limit=limit)
 
     @tool()
     def run_approve(run_id: str, decision: str) -> dict[str, Any]:

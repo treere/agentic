@@ -37,23 +37,33 @@ def _entry(row: dict) -> str:
 
 
 def build_digest(store: RunStore, workspace_dir: str, limit: int = DEFAULT_LIMIT,
-                 budget: int = DIGEST_BUDGET) -> str:
-    """Newest-first digest of terminal runs for the exact workspace (redacted, capped)."""
+                 budget: int = DIGEST_BUDGET, task: str = "") -> str:
+    """Digest of recent terminal runs + recalled project memory (redacted, capped)."""
     resolved = str(Path(workspace_dir).expanduser().resolve())
     try:
         rows = store.list_runs_filtered(workspace_exact=resolved, limit=100)
     except Exception:
         return ""
     terminal = [r for r in rows if r.get("outcome") != "RUNNING"][:limit]
-    if not terminal:
+    parts: list[str] = [_entry(r) for r in terminal]
+    try:
+        entries = (store.search_memory(resolved, task, limit=5) if task
+                   else store.list_memory(resolved, limit=3))
+    except Exception:
+        entries = []
+    if entries:
+        mem_lines = "\n".join(
+            f"- {str(e.get('content') or '')[:200]}" for e in entries)
+        parts.append("Project memory:\n" + mem_lines[:800])
+    if not parts:
         return ""
-    text = redact("\n".join(_entry(r) for r in terminal))
+    text = redact("\n".join(parts))
     return text[:budget]
 
 
-def digest_from_db(db_path: str | Path, workspace_dir: str) -> str:
+def digest_from_db(db_path: str | Path, workspace_dir: str, task: str = "") -> str:
     """Digest from an existing store file (CLI --db opt-in); missing file = no memory."""
     p = Path(db_path).expanduser()
     if not p.is_file():
         return ""
-    return build_digest(RunStore(p), workspace_dir)
+    return build_digest(RunStore(p), workspace_dir, task=task)

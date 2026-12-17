@@ -53,3 +53,32 @@ With `native_tools = "on"`, a failed tool-enabled call SHALL propagate as a step
 - **WHEN** a custom gateway rejects tool definitions and the agent forces `on`
 - **THEN** the step fails with the underlying error visible
 
+### Requirement: Custom endpoints degrade through prompted-output tools
+For custom models with read toolsets in auto mode, a structured-output compatibility failure SHALL retry the same call with PromptedOutput and the same toolsets attached, remembering the structured stage as unsupported for that model. A prompted-stage compatibility failure SHALL fall back to the text-only path and remember the model as tool-unsupported.
+
+#### Scenario: Gateway rejects named tool_choice but accepts tool calls
+- **WHEN** the structured attempt fails with a 400 on tool_choice
+- **THEN** the same call completes via prompted output with read tools active, and later calls skip the structured stage
+
+#### Scenario: Gateway rejects tools entirely
+- **WHEN** the prompted attempt also fails compatibility checks
+- **THEN** the call completes via the text-only path and tools are not attempted again for that model
+
+### Requirement: Agents can record project memory through a native tool
+When a memory store is bound to the run, planner/coder agents SHALL receive a `remember(content, tags?)` tool that persists a bounded entry scoped to the workspace, tagged with the source run. Without a store, the tool SHALL NOT be attached.
+
+#### Scenario: Coder records a gotcha
+- **WHEN** a coder calls remember during a run with content about a repo convention
+- **THEN** the entry is stored under that workspace with the run id as source
+
+#### Scenario: No store, no tool
+- **WHEN** a run executes without a memory store bound
+- **THEN** the agent's toolset contains no remember tool
+
+### Requirement: Tool results are secret-redacted before reaching the model
+Read-tool outputs SHALL pass through the platform redaction (secret patterns and exact registered values) before being returned to the model.
+
+#### Scenario: Reading a file containing a credential
+- **WHEN** read_file opens a file containing a registered secret value
+- **THEN** the tool result shows the redacted placeholder instead of the value
+

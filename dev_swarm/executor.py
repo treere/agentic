@@ -32,6 +32,10 @@ class Executor:
         self._futures: dict[str, Future] = {}
         self._approvals: dict[str, dict] = {}  # run_id -> pending gate {step, event, decision}
         self._lock = threading.Lock()
+        try:
+            self._daily_token_budget = int(os.environ.get("DEV_SWARM_DAILY_TOKEN_BUDGET") or 0)
+        except ValueError:
+            self._daily_token_budget = 0
 
     def submit(
         self, task: str, workspace_dir: str, config: RunConfig | None = None,
@@ -42,6 +46,11 @@ class Executor:
         if not ws.is_git_repo():
             raise ValueError(f"not a git repository: {ws.root}")
         key = str(ws.root)
+        if self._daily_token_budget > 0:
+            used = self.store.tokens_today(key)
+            if used >= self._daily_token_budget:
+                raise ValueError(
+                    f"daily token budget exceeded for {key} ({used}/{self._daily_token_budget} tokens today)")
         # Secrets travel with the project: workspace .env (plus explicit file
         # at the CLI layer) is loaded before the run. Real env always wins.
         from .dotenv import snapshot_env
@@ -58,7 +67,7 @@ class Executor:
                 add_secret(env_value)
         from .memory import build_digest
 
-        memory_digest = build_digest(self.store, key)
+        memory_digest = build_digest(self.store, key, task=task)
         run_id = uuid4().hex[:12]
         token = threading.Event()
         if pipeline is not None:
@@ -183,7 +192,7 @@ class Executor:
             with scoped_env(env_snapshot or {}):
                 result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id,
                                   pipeline=pipeline, cancel=cancel, pipeline_source=pipeline_source,
-                                  memory_digest=memory_digest, approval_waiter=approval_waiter)
+                                  memory_digest=memory_digest, approval_waiter=approval_waiter, store=self.store)
             self.store.save_result(result)
         except Exception as exc:  # never let the thread die silently
             self.store.append_event(run_id, "failed", {"error": str(exc)[:300]})
@@ -194,6 +203,10 @@ class Executor:
                 self._futures.pop(run_id, None)
                 self._tokens.pop(run_id, None)
                 self._approvals.pop(run_id, None)
+
+    def active_count(self) -> int:
+        with self._lock:
+            return len(self._futures)
 
     def is_active(self, run_id: str) -> bool:
         with self._lock:

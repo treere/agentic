@@ -50,6 +50,13 @@ class RunStore:
                     kind TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', ts TEXT NOT NULL)"""
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, id)")
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS memory_entries(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_dir TEXT NOT NULL,
+                    content TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]',
+                    source_run TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"""
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_ws ON memory_entries(workspace_dir, id)")
         self.migrate()
 
     def migrate(self) -> None:
@@ -291,6 +298,62 @@ class RunStore:
         with self._connect() as conn:
             conn.execute("UPDATE runs SET request = ? WHERE run_id = ?",
                          (json.dumps(request), run_id))
+
+    # -- project memory -----------------------------------------------------
+    def add_memory(self, workspace_dir: str, content: str, tags: list[str] | None = None,
+                   source_run: str = "") -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO memory_entries(workspace_dir, content, tags, source_run, created_at) "
+                "VALUES(?,?,?,?,?)",
+                (workspace_dir, content, json.dumps(list(tags or [])), source_run, _now()),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_memory(self, workspace_dir: str, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM memory_entries WHERE workspace_dir = ? ORDER BY id DESC LIMIT ?",
+                (workspace_dir, limit),
+            ).fetchall()
+        return [self._memory_row(r) for r in rows]
+
+    def search_memory(self, workspace_dir: str, query: str, limit: int = 5) -> list[dict[str, Any]]:
+        """Keyword-ranked recall over the newest 200 entries for one workspace."""
+        import re as _re
+
+        terms = [w for w in _re.findall(r"[a-z0-9_]+", (query or "").lower()) if len(w) >= 3]
+        if not terms:
+            return self.list_memory(workspace_dir, limit=limit)
+        scored: list[tuple[int, int, dict[str, Any]]] = []
+        for entry in self.list_memory(workspace_dir, limit=200):
+            haystack = f"{entry['content']} {' '.join(entry['tags'])}".lower()
+            score = sum(haystack.count(term) for term in terms)
+            if score > 0:
+                scored.append((score, entry["id"], entry))
+        scored.sort(key=lambda item: (-item[0], -item[1]))
+        return [entry for _, _, entry in scored[:limit]]
+
+    @staticmethod
+    def _memory_row(row: Any) -> dict[str, Any]:
+        out = dict(row)
+        try:
+            out["tags"] = json.loads(out.get("tags") or "[]")
+        except Exception:
+            out["tags"] = []
+        return out
+
+    def tokens_today(self, workspace_dir: str) -> int:
+        """Tokens recorded today (UTC) for one workspace, from step events."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(COALESCE(json_extract(e.payload, '$.tokens_in'), 0) "
+                "+ COALESCE(json_extract(e.payload, '$.tokens_out'), 0)), 0) "
+                "FROM events e JOIN runs r ON r.run_id = e.run_id "
+                "WHERE r.workspace_dir = ? AND substr(e.ts, 1, 10) = strftime('%Y-%m-%d', 'now')",
+                (workspace_dir,),
+            ).fetchone()
+        return int(row[0] or 0)
 
     def get_request(self, run_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
