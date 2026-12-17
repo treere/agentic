@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from . import tools_cmd, tools_git
 from .agents import coder, integrator, planner, reviewer, tester
 from .agents.base import AgentContext
-from .config import REQUIRED_TOOLS, PipelineConfig, StepDef, effective_base_branch, effective_worktree, load_pipeline, resolve_pipeline
+from .config import REQUIRED_TOOLS, PipelineConfig, StepDef, effective_base_branch, effective_worktree, eval_when, load_pipeline, resolve_pipeline
 from .models import (
     CodeChange,
     IntegrationResult,
@@ -89,6 +89,7 @@ class _RunContext:
     command_outputs: dict[str, str] = field(default_factory=dict)
     tokens_total: int = 0
     memory_digest: str = ""
+    kind: str = "feature"  # classified task kind driving `when` routing
 
 
 def _stamp(result: RunResult) -> None:
@@ -209,6 +210,9 @@ def _run_agent_step(
             return StepOutcome(ok=False, feedback="planner produced no plan", fail_prefix=prefix)
         run_ctx.plan = plan
         result.plan = plan
+        if getattr(ctx.config, "task_kind", "auto") == "auto" and plan.kind != run_ctx.kind:
+            run_ctx.kind = plan.kind
+            event(ctx.run_id, "classified", task_kind=plan.kind, source="planner")
         _attempt(run_ctx, step_name, role, True, "plan ready", plan.summary)
         return StepOutcome(ok=True)
     if role == "coder":
@@ -457,7 +461,12 @@ def run_pipeline(
         return result
 
     by_name = {s.name: i for i, s in enumerate(pipeline.steps)}
-    run_ctx = _RunContext(memory_digest=memory_digest)
+    _override_kind = getattr(config, "task_kind", "auto")
+    run_ctx = _RunContext(
+        memory_digest=memory_digest,
+        kind=_override_kind if _override_kind != "auto" else planner.classify_task(task),
+    )
+    _kind_source = "override" if _override_kind != "auto" else "heuristic"
     history: list[str] = []
 
     def go(phase: str) -> None:
@@ -466,6 +475,7 @@ def run_pipeline(
 
     try:
         with span("run", run_id=result.run_id, task=task[:120]):
+            event(result.run_id, "classified", task_kind=run_ctx.kind, source=_kind_source)
             if eff_base and not eff_wt:
                 if tools_git.status(ws):
                     return _fail(result, history,
@@ -484,6 +494,13 @@ def run_pipeline(
                     return _fail(result, history,
                                  f"token budget exceeded: {run_ctx.tokens_total}>{config.max_tokens}", ws=exec_ws)
                 step = pipeline.steps[idx]
+                if step.when and not eval_when(step.when, run_ctx.kind):
+                    _attempt(run_ctx, step.name, "skip", True,
+                             f"skipped: when={step.when!r} false for kind={run_ctx.kind!r}")
+                    event(result.run_id, "step_skipped", step=step.name,
+                          when=step.when, task_kind=run_ctx.kind)
+                    idx += 1
+                    continue
                 if step.gate:
                     event(result.run_id, "approval_requested", step=step.name)
                     if approval_waiter is None:

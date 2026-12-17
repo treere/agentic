@@ -55,3 +55,10 @@ The system SHALL provide the coder with a structured brief (plan, latest review 
 - **WHEN** a planner step runs for a workspace with prior terminal runs
 - **THEN** its prompt includes the bounded history digest before proposing a plan
 
+### Requirement: Planner reports the task kind
+The planner's output SHALL include `kind` (one of `bugfix`, `feature`, `refactor`, `docs`, `chore`, defaulting to `feature` for legacy shapes), and the no-model fallback SHALL classify via keyword heuristic instead of always returning the same kind.
+
+#### Scenario: Legacy plan payload loads
+- **WHEN** a stored plan JSON without `kind` is parsed
+- **THEN** it loads with kind `feature`
+

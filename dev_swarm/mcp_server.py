@@ -69,18 +69,21 @@ class ControlPlane:
                    max_tokens: int = 0, command_timeout: float = 120.0,
                    allow_push: bool = False, open_pr: bool = False,
                    worktree: bool = False, skip_approvals: bool = False,
+                   task_kind: str = "auto",
                    base_branch: str = "",
                    model: str | None = None) -> dict[str, Any]:
         ws = validate_workspace(workspace, self.roots)
         config = RunConfig(max_iterations=max_iterations, max_tokens=max_tokens,
                            command_timeout=command_timeout, allow_push=allow_push,
                            open_pr=open_pr, worktree=worktree, skip_approvals=skip_approvals,
+                           task_kind=task_kind,
                            base_branch=base_branch,
                            model=model)
         request = {"task": task, "workspace_dir": str(ws.root),
                    "max_iterations": max_iterations, "max_tokens": max_tokens,
                    "command_timeout": command_timeout, "allow_push": allow_push,
                    "open_pr": open_pr, "worktree": worktree, "skip_approvals": skip_approvals,
+                   "task_kind": task_kind,
                    "base_branch": base_branch, "model": model}
         try:
             run_id = self.executor.submit(task, str(ws.root), config, request=request)
@@ -245,13 +248,14 @@ def create_mcp_server(store_path: str | Path = ".dev_swarm.db",
     def run_submit(task: str, workspace: str, max_iterations: int = 3, max_tokens: int = 0,
                    command_timeout: float = 120.0, allow_push: bool = False,
                    open_pr: bool = False, worktree: bool = False, skip_approvals: bool = False,
+                   task_kind: str = "auto",
                    base_branch: str = "",
                    model: str | None = None) -> dict[str, Any]:
         """Submit a task to a workspace; returns the new run_id immediately."""
         return plane.run_submit(task, workspace, max_iterations=max_iterations,
                                 max_tokens=max_tokens, command_timeout=command_timeout,
                                 allow_push=allow_push, open_pr=open_pr, worktree=worktree,
-                                skip_approvals=skip_approvals,
+                                skip_approvals=skip_approvals, task_kind=task_kind,
                                 base_branch=base_branch, model=model)
 
     @tool(read_only=True)

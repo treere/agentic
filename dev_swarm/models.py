@@ -21,6 +21,9 @@ class Phase(str, Enum):
     CANCELLED = "cancelled"
 
 
+TASK_KINDS = ("bugfix", "feature", "refactor", "docs", "chore")
+
+
 class RunConfig(BaseModel):
     """Operator-controlled knobs. Push defaults to OFF (safe-by-default)."""
 
@@ -31,6 +34,7 @@ class RunConfig(BaseModel):
     open_pr: bool = False
     worktree: bool = False
     skip_approvals: bool = False  # auto-approve pipeline approval gates (recorded)
+    task_kind: Literal["auto", "bugfix", "feature", "refactor", "docs", "chore"] = "auto"
     base_branch: str = ""
     model: str | None = None  # pydantic-ai model string, e.g. "openai:gpt-4o-mini" or "openai-codex:..."
     # "" = do not write a per-run JSON file (service/library runs use the
@@ -40,6 +44,7 @@ class RunConfig(BaseModel):
 
 class Plan(BaseModel):
     summary: str
+    kind: Literal["bugfix", "feature", "refactor", "docs", "chore"] = "feature"
     steps: list[str] = Field(default_factory=list)
     files_to_touch: list[str] = Field(default_factory=list)
     verify_plan: list[str] = Field(default_factory=list)

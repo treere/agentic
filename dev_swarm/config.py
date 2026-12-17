@@ -13,6 +13,8 @@ import tomllib
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .models import TASK_KINDS
+
 TOOL_VOCABULARY = ("read", "write", "command", "git_read", "git_write")
 ROLES = ("planner", "coder", "tester", "reviewer", "integrator")
 READ_ONLY_ROLES = ("reviewer",)
@@ -111,6 +113,88 @@ class AgentDef(BaseModel):
         return list(self.tools) if self.tools else list(DEFAULT_TOOLS[self.role])
 
 
+def _parse_when(expr: str):
+    """Parse a `when` expression into a validated AST (kind comparisons only).
+
+    Grammar: `kind == "x"`, `kind != "x"`, `kind in ["a", "b"]`,
+    `kind not in [...]`, combined with and/or/not and parentheses.
+    Anything else (names, calls, subscripts, other ops) is rejected, so
+    expressions are evaluated by walking this tree — never with eval().
+    """
+    import ast
+
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"invalid when expression {expr!r}: {exc.msg}") from exc
+
+    def check_literals(values: list) -> None:
+        for v in values:
+            if v not in TASK_KINDS:
+                raise ValueError(
+                    f"invalid when expression {expr!r}: unknown task kind {v!r} "
+                    f"(expected one of {', '.join(TASK_KINDS)})")
+
+    def walk(node) -> None:
+        if isinstance(node, ast.Expression):
+            walk(node.body)
+        elif isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
+            for value in node.values:
+                walk(value)
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            walk(node.operand)
+        elif isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            if not (isinstance(node.left, ast.Name) and node.left.id == "kind"):
+                raise ValueError(f"invalid when expression {expr!r}: left side must be 'kind'")
+            op, comp = node.ops[0], node.comparators[0]
+            if isinstance(op, (ast.Eq, ast.NotEq)):
+                if not (isinstance(comp, ast.Constant) and isinstance(comp.value, str)):
+                    raise ValueError(f"invalid when expression {expr!r}: compare against a string literal")
+                check_literals([comp.value])
+            elif isinstance(op, (ast.In, ast.NotIn)):
+                if not isinstance(comp, (ast.List, ast.Tuple)):
+                    raise ValueError(f"invalid when expression {expr!r}: 'in' needs a list of kinds")
+                values = []
+                for elt in comp.elts:
+                    if not (isinstance(elt, ast.Constant) and isinstance(elt.value, str)):
+                        raise ValueError(f"invalid when expression {expr!r}: list items must be string literals")
+                    values.append(elt.value)
+                check_literals(values)
+            else:
+                raise ValueError(f"invalid when expression {expr!r}: unsupported operator")
+        else:
+            raise ValueError(f"invalid when expression {expr!r}: unsupported syntax")
+
+    walk(tree)
+    return tree
+
+
+def eval_when(expr: str, kind: str) -> bool:
+    """Evaluate a previously validated `when` expression for *kind*."""
+    import ast
+
+    tree = _parse_when(expr)
+
+    def ev(node) -> bool:
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.BoolOp):
+            return all(ev(v) for v in node.values) if isinstance(node.op, ast.And) \
+                else any(ev(v) for v in node.values)
+        if isinstance(node, ast.UnaryOp):
+            return not ev(node.operand)
+        comp = node.comparators[0]
+        op = node.ops[0]
+        if isinstance(op, ast.Eq):
+            return kind == comp.value
+        if isinstance(op, ast.NotEq):
+            return kind != comp.value
+        values = [elt.value for elt in comp.elts]
+        return kind in values if isinstance(op, ast.In) else kind not in values
+
+    return ev(tree)
+
+
 class StepDef(BaseModel):
     name: str = Field(min_length=1)
     uses: str = Field(min_length=1)
@@ -126,6 +210,14 @@ class StepDef(BaseModel):
     gate: bool = False
     gate_timeout: float = Field(default=0.0, ge=0)  # seconds; 0 = wait forever
     gate_on_timeout: Literal["abort", "approve"] = "abort"
+    when: str = ""  # condition over task kind; "" = always run
+
+    @field_validator("when")
+    @classmethod
+    def _valid_when(cls, v: str) -> str:
+        if v and v.strip():
+            _parse_when(v.strip())
+        return v
 
     @field_validator("uses")
     @classmethod

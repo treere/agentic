@@ -36,6 +36,7 @@ class SubmitRequest(BaseModel):
     open_pr: bool = False
     worktree: bool = False
     skip_approvals: bool = False
+    task_kind: str = Field(default="auto", pattern="^(auto|bugfix|feature|refactor|docs|chore)$")
     base_branch: str = ""
     model: str | None = None
 
@@ -118,6 +119,7 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
             command_timeout=req.command_timeout,
             allow_push=req.allow_push, open_pr=req.open_pr, worktree=req.worktree,
             skip_approvals=req.skip_approvals,
+            task_kind=req.task_kind,
             base_branch=req.base_branch,
             model=req.model,
         )

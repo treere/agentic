@@ -117,6 +117,7 @@ class Executor:
             open_pr=stored.get("open_pr", False),
             worktree=stored.get("worktree", False),
             skip_approvals=stored.get("skip_approvals", False),
+            task_kind=stored.get("task_kind", "auto"),
             base_branch=stored.get("base_branch", ""),
             model=stored.get("model"),
         )
