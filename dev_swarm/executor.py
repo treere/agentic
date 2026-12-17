@@ -95,6 +95,12 @@ class Executor:
         event(run_id, "submitted", workspace=key)
         return run_id
 
+    def close_stale(self, run_id: str) -> None:
+        """Close a RUNNING row with no live worker (e.g. after a restart)."""
+        self.store.append_event(run_id, "cancelled", {"note": "no live worker; marked stale"})
+        self.store.update_run(run_id, {"outcome": "CANCELLED", "phase": "cancelled",
+                                       "error": "cancelled while not active (stale run)"})
+
     def cancel(self, run_id: str) -> bool:
         """Signal cancellation. True if a live run was holding the token."""
         with self._lock:

@@ -21,6 +21,7 @@ from .models import (
     RunResult,
     TestReport,
 )
+from .events import ApprovalEvent, ClassifiedEvent, RetryEvent, StepEvent, StepSkippedEvent
 from .observability import event, redact, span
 from .workspace import Workspace
 
@@ -213,7 +214,7 @@ def _run_agent_step(
         result.plan = plan
         if getattr(ctx.config, "task_kind", "auto") == "auto" and plan.kind != run_ctx.kind:
             run_ctx.kind = plan.kind
-            event(ctx.run_id, "classified", task_kind=plan.kind, source="planner")
+            event(ctx.run_id, "classified", **ClassifiedEvent(task_kind=plan.kind, source="planner").model_dump(exclude_none=True))
         _attempt(run_ctx, step_name, role, True, "plan ready", plan.summary)
         return StepOutcome(ok=True)
     if role == "coder":
@@ -313,17 +314,16 @@ def _emit_step_event(run_id: str, step: StepDef, outcome: StepOutcome,
 
     duration_ms = int((time.monotonic() - t0) * 1000)
     agent_name = step.agent_name()
-    fields: dict[str, object] = {
-        "step": step.name,
-        "step_kind": f"agent:{role}" if agent_name else step.uses,
-        "ok": outcome.ok,
-        "duration_ms": duration_ms,
-    }
-    if agent_name:
-        fields["model"] = resolve_model(ctx) or "heuristic"
-    if tokens is not None:
-        fields["tokens_in"], fields["tokens_out"] = tokens
-    event(run_id, "step", **fields)
+    payload = StepEvent(
+        step=step.name,
+        step_kind=f"agent:{role}" if agent_name else step.uses,
+        ok=outcome.ok,
+        duration_ms=duration_ms,
+        model=(resolve_model(ctx) or "heuristic") if agent_name else None,
+        tokens_in=tokens[0] if tokens is not None else None,
+        tokens_out=tokens[1] if tokens is not None else None,
+    )
+    event(run_id, "step", **payload.model_dump(exclude_none=True))
 
 
 def build_coder_brief(run_ctx: _RunContext) -> str:
@@ -400,6 +400,56 @@ def _check_done(result: RunResult, pipeline: PipelineConfig, run_ctx: _RunContex
     return None
 
 
+def _prepare_execution(ws: Workspace, task: str, result: RunResult,
+                       eff_wt: bool, eff_base: str) -> tuple[Workspace | None, str | None, RunResult | None]:
+    """Create the execution workspace (isolated worktree when requested) and lock it.
+
+    Returns (exec_ws, wt_path, early_result). When early_result is set the
+    caller returns it directly (worktree creation/lock failure, already
+    stamped FAILED on *result*).
+    """
+    exec_ws = ws
+    wt_path: str | None = None
+    if eff_wt:
+        import tempfile
+        from pathlib import Path as _P
+
+        wt_path = str(_P(tempfile.gettempdir()) / f"devswarm-{result.run_id}")
+        try:
+            with _WT_CREATE_LOCK:
+                tools_git.worktree_add(ws, tools_git.task_branch_name(result.run_id, task), wt_path,
+                                       start_point=eff_base or "HEAD")
+            exec_ws = Workspace(wt_path)
+        except Exception as exc:
+            result.outcome = "FAILED"
+            result.error = f"cannot create worktree: {exc}"
+            _stamp(result)
+            return None, wt_path, result
+    try:
+        _lock(exec_ws)
+    except WorkspaceBusyError as exc:
+        if wt_path is not None:
+            try:
+                tools_git.worktree_remove(ws, wt_path)
+            except Exception:
+                pass
+        result.outcome = "FAILED"
+        result.error = str(exc)
+        _stamp(result)
+        return None, wt_path, result
+    return exec_ws, wt_path, None
+
+
+def _release_execution(ws: Workspace, wt_path: str | None, exec_ws: Workspace, result: RunResult) -> None:
+    """Remove the temporary worktree (if any) and release the workspace lock."""
+    if wt_path is not None:
+        try:
+            tools_git.worktree_remove(ws, wt_path)
+        except Exception as exc:
+            event(result.run_id, "worktree_cleanup_failed", path=wt_path, error=str(exc)[:200])
+    _unlock(exec_ws)
+
+
 def run_pipeline(
     task: str, workspace_dir: str, config: RunConfig, pipeline: PipelineConfig,
     run_id: str | None = None, roles: Roles | None = None,
@@ -431,35 +481,9 @@ def run_pipeline(
         result.error = f"base branch not found: {eff_base}"
         _stamp(result)
         return result
-    exec_ws = ws
-    wt_path: str | None = None
-    if eff_wt:
-        import tempfile
-        from pathlib import Path as _P
-
-        wt_path = str(_P(tempfile.gettempdir()) / f"devswarm-{result.run_id}")
-        try:
-            with _WT_CREATE_LOCK:
-                tools_git.worktree_add(ws, tools_git.task_branch_name(result.run_id, task), wt_path,
-                                       start_point=eff_base or "HEAD")
-            exec_ws = Workspace(wt_path)
-        except Exception as exc:
-            result.outcome = "FAILED"
-            result.error = f"cannot create worktree: {exc}"
-            _stamp(result)
-            return result
-    try:
-        _lock(exec_ws)
-    except WorkspaceBusyError as exc:
-        if wt_path is not None:
-            try:
-                tools_git.worktree_remove(ws, wt_path)
-            except Exception:
-                pass
-        result.outcome = "FAILED"
-        result.error = str(exc)
-        _stamp(result)
-        return result
+    exec_ws, wt_path, early = _prepare_execution(ws, task, result, eff_wt, eff_base)
+    if early is not None:
+        return early
 
     by_name = {s.name: i for i, s in enumerate(pipeline.steps)}
     _override_kind = getattr(config, "task_kind", "auto")
@@ -476,7 +500,7 @@ def run_pipeline(
 
     try:
         with span("run", run_id=result.run_id, task=task[:120]):
-            event(result.run_id, "classified", task_kind=run_ctx.kind, source=_kind_source)
+            event(result.run_id, "classified", **ClassifiedEvent(task_kind=run_ctx.kind, source=_kind_source).model_dump(exclude_none=True))
             if eff_base and not eff_wt:
                 if tools_git.status(ws):
                     return _fail(result, history,
@@ -498,12 +522,13 @@ def run_pipeline(
                 if step.when and not eval_when(step.when, run_ctx.kind):
                     _attempt(run_ctx, step.name, "skip", True,
                              f"skipped: when={step.when!r} false for kind={run_ctx.kind!r}")
-                    event(result.run_id, "step_skipped", step=step.name,
-                          when=step.when, task_kind=run_ctx.kind)
+                    event(result.run_id, "step_skipped",
+                          **StepSkippedEvent(step=step.name, when=step.when,
+                                             task_kind=run_ctx.kind).model_dump(exclude_none=True))
                     idx += 1
                     continue
                 if step.gate:
-                    event(result.run_id, "approval_requested", step=step.name)
+                    event(result.run_id, "approval_requested", **ApprovalEvent(step=step.name).model_dump(exclude_none=True))
                     if approval_waiter is None:
                         msg = (f"approval gate at step {step.name!r} has no approver "
                                  "(no waiter configured for this run)")
@@ -513,22 +538,22 @@ def run_pipeline(
                     if cancel is not None and cancel.is_set():
                         return _cancelled(result, history, ws=exec_ws)
                     if decision == "approve":
-                        event(result.run_id, "approval_granted", step=step.name)
+                        event(result.run_id, "approval_granted", **ApprovalEvent(step=step.name).model_dump(exclude_none=True))
                         _attempt(run_ctx, step.name, "gate", True, "approved by human")
                     elif decision == "auto_approve":
-                        event(result.run_id, "approval_granted", step=step.name, auto=True)
+                        event(result.run_id, "approval_granted", **ApprovalEvent(step=step.name, auto=True).model_dump(exclude_none=True))
                         _attempt(run_ctx, step.name, "gate", True, "auto-approved (skip_approvals)")
                     elif decision == "timeout" and step.gate_on_timeout == "approve":
-                        event(result.run_id, "approval_granted", step=step.name,
-                              auto=True, timeout=True)
+                        event(result.run_id, "approval_granted",
+                              **ApprovalEvent(step=step.name, auto=True, timeout=True).model_dump(exclude_none=True))
                         _attempt(run_ctx, step.name, "gate", True, "auto-approved on timeout")
                     elif decision == "timeout":
-                        event(result.run_id, "approval_timeout", step=step.name)
+                        event(result.run_id, "approval_timeout", **ApprovalEvent(step=step.name).model_dump(exclude_none=True))
                         _attempt(run_ctx, step.name, "gate", False, "approval timed out")
                         return _fail(result, history,
                                      f"approval timed out at step {step.name!r}", ws=exec_ws)
                     else:  # "reject"
-                        event(result.run_id, "approval_rejected", step=step.name)
+                        event(result.run_id, "approval_rejected", **ApprovalEvent(step=step.name).model_dump(exclude_none=True))
                         _attempt(run_ctx, step.name, "gate", False, "rejected by human")
                         return _fail(result, history,
                                      f"approval rejected at step {step.name!r}", ws=exec_ws)
@@ -591,7 +616,7 @@ def run_pipeline(
                 target = step.retry_from or step.name
                 if target not in by_name:
                     return _fail(result, history, f"step {step.name!r} retries from unknown step {target!r}", ws=exec_ws)
-                event(result.run_id, "retry", step=step.name, target=target, feedback=outcome.feedback[:200])
+                event(result.run_id, "retry", **RetryEvent(step=step.name, target=target, feedback=outcome.feedback[:200]).model_dump(exclude_none=True))
                 idx = by_name[target]
             if (unmet := _check_done(result, pipeline, run_ctx)) is not None:
                 return _fail(result, history, unmet, ws=exec_ws)
@@ -604,12 +629,7 @@ def run_pipeline(
                   commit=result.integration.commit if result.integration else "")
             return result
     finally:
-        if wt_path is not None:
-            try:
-                tools_git.worktree_remove(ws, wt_path)
-            except Exception as exc:
-                event(result.run_id, "worktree_cleanup_failed", path=wt_path, error=str(exc)[:200])
-        _unlock(exec_ws)
+        _release_execution(ws, wt_path, exec_ws, result)
 
 
 def run_orchestration(

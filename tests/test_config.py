@@ -21,7 +21,6 @@ role = "planner"
 [[agents]]
 name = "coder"
 role = "coder"
-purpose = "Custom purpose."
 system_prompt = "Custom personality: be terse."
 tools = ["read", "write"]
 """
@@ -80,7 +79,6 @@ committed = false
 """)
     def fake_code(ctx, plan, fb):
         seen["prompt"] = ctx.agent_def.system_prompt
-        seen["purpose"] = ctx.agent_def.purpose
         seen["model"] = ctx.agent_def.model
         return CodeChange(summary="c", changed_files=[])
     roles = Roles(plan=lambda ctx: Plan(summary="s"), code=fake_code)
@@ -88,7 +86,6 @@ committed = false
                             pipeline=load_pipeline(cfg_path))
     assert res.outcome == "DONE", res.error
     assert seen["prompt"] == "Custom personality: be terse."
-    assert seen["purpose"] == "Custom purpose."
     assert any("waived" in w for w in res.warnings)
 
 

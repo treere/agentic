@@ -45,6 +45,7 @@ class ApproveRequest(BaseModel):
     decision: str = Field(pattern="^(approve|reject)$")
 
 
+from .projects import collect_branch_diff as _collect_branch_diff
 from .projects import present_run as _present_run
 from .projects import present_summary as _present_summary
 from .projects import project_id as _project_id
@@ -205,29 +206,16 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         if executor.cancel(run_id):
             return {"run_id": run_id, "status": "cancelling"}
         # Stale RUNNING row with no live worker (e.g. after a restart): close it.
-        store.append_event(run_id, "cancelled", {"note": "no live worker; marked stale"})
-        store.update_run(run_id, {"outcome": "CANCELLED", "phase": "cancelled",
-                                  "error": "cancelled while not active (stale run)"})
+        executor.close_stale(run_id)
         return {"run_id": run_id, "status": "cancelled"}
 
     @app.get("/runs/{run_id}/diff")
     def run_diff(run_id: str) -> dict[str, Any]:
-        from . import tools_git
-
         row = store.get_run(run_id)
         if row is None:
             raise HTTPException(404, f"unknown run id: {run_id}")
         try:
-            integration = json.loads(row["integration"]) if row.get("integration") else None
-        except Exception:
-            integration = None
-        branch = (integration or {}).get("branch")
-        if not branch:
-            raise HTTPException(409, f"run {run_id} has no committed branch yet")
-        try:
-            ws = Workspace(row["workspace_dir"])
-            return tools_git.branch_diff(ws, branch,
-                                         base_ref=(integration or {}).get("base_commit") or "")
+            return _collect_branch_diff(row)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
 

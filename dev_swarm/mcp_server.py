@@ -20,7 +20,8 @@ from .config import PipelineConfig, load_pipeline
 from .executor import Executor
 from .models import RunConfig
 from .orchestrator import WorkspaceBusyError
-from .projects import present_run, present_summary, project_id, summarize_projects, validate_workspace
+from .projects import (collect_branch_diff, present_run, present_summary, project_id,
+                         summarize_projects, validate_workspace)
 from .stats import compute_stats, parse_time
 from .store import RunStore
 from .workspace import Workspace
@@ -144,30 +145,14 @@ class ControlPlane:
             raise ValueError(f"run {run_id} already terminal ({row['outcome']})")
         if self.executor.cancel(run_id):
             return {"run_id": run_id, "status": "cancelling"}
-        self.store.append_event(run_id, "cancelled", {"note": "no live worker; marked stale"})
-        self.store.update_run(run_id, {"outcome": "CANCELLED", "phase": "cancelled",
-                                       "error": "cancelled while not active (stale run)"})
+        self.executor.close_stale(run_id)
         return {"run_id": run_id, "status": "cancelled"}
 
     def run_diff(self, run_id: str) -> dict[str, Any]:
-        from . import tools_git
-
         row = self.store.get_run(run_id)
         if row is None:
             raise ValueError(f"unknown run id: {run_id}")
-        try:
-            integration = json.loads(row["integration"]) if row.get("integration") else None
-        except Exception:
-            integration = None
-        branch = (integration or {}).get("branch")
-        if not branch:
-            raise ValueError(f"run {run_id} has no committed branch yet")
-        try:
-            ws = Workspace(row["workspace_dir"])
-            return tools_git.branch_diff(ws, branch,
-                                         base_ref=(integration or {}).get("base_commit") or "")
-        except ValueError as exc:
-            raise ValueError(str(exc)) from exc
+        return collect_branch_diff(row)
 
     def stats_summary(self, workspace: str | None = None, since: str | None = None,
                       until: str | None = None) -> dict[str, Any]:

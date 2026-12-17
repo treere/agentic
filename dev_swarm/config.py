@@ -36,14 +36,6 @@ DEFAULT_SYSTEM_PROMPTS: dict[str, str] = {
     "integrator": "You are a careful release engineer. Commit cleanly or fail loudly.",
 }
 
-DEFAULT_PURPOSES: dict[str, str] = {
-    "planner": "Turn the task into a small, concrete engineering plan.",
-    "coder": "Apply the smallest code change that implements the plan.",
-    "tester": "Run the configured verification commands and report results.",
-    "reviewer": "Judge whether the change is minimal, verified, and safe.",
-    "integrator": "Commit verified, approved changes on a task branch.",
-}
-
 DEFAULT_TOOLS: dict[str, list[str]] = {
     "planner": ["read"],
     "coder": ["read", "write"],
@@ -81,8 +73,6 @@ class MCPConfig(BaseModel):
 class AgentDef(BaseModel):
     name: str = Field(min_length=1)
     role: str
-    purpose: str = ""
-    purpose_file: str | None = None
     system_prompt: str = ""
     system_prompt_file: str | None = None
     model: str | None = None
@@ -404,12 +394,8 @@ def _parse(text: str, source: str, base_dir: Path | None) -> PipelineConfig:
         raise ValueError(f"{source}: invalid pipeline config: {exc}") from exc
     # prompt files: inline content now so downstream only sees plain strings
     for a in cfg.agents:
-        if a.purpose and a.purpose_file:
-            raise ValueError(f"{source}: agent {a.name!r} sets both 'purpose' and 'purpose_file'")
         if a.system_prompt and a.system_prompt_file:
             raise ValueError(f"{source}: agent {a.name!r} sets both 'system_prompt' and 'system_prompt_file'")
-        if a.purpose_file:
-            a.purpose = _inline_file(base_dir, a.purpose_file, f"agent {a.name!r}", "purpose_file")
         if a.system_prompt_file:
             a.system_prompt = _inline_file(base_dir, a.system_prompt_file, f"agent {a.name!r}", "system_prompt_file")
     known_servers = set(cfg.mcp.servers)

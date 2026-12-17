@@ -4,35 +4,30 @@
 [[agents]]
 name = "planner"
 role = "planner"
-purpose = "Turn the task into a small, concrete engineering plan."
 system_prompt = "You are a senior planner. Respond with a concise engineering plan."
 tools = ["read"]
 
 [[agents]]
 name = "coder"
 role = "coder"
-purpose = "Apply the smallest code change that implements the plan."
 system_prompt = "You are a senior engineer. Make the smallest complete code change."
 tools = ["read", "write"]
 
 [[agents]]
 name = "tester"
 role = "tester"
-purpose = "Run the configured verification commands and report results."
 system_prompt = "You are a meticulous tester. Report command results exactly."
 tools = ["read", "command"]
 
 [[agents]]
 name = "reviewer"
 role = "reviewer"
-purpose = "Judge whether the change is minimal, verified, and safe."
 system_prompt = "You are a strict reviewer. Approve only verified, minimal changes."
 tools = ["read", "git_read"]
 
 [[agents]]
 name = "integrator"
 role = "integrator"
-purpose = "Commit verified, approved changes on a task branch."
 system_prompt = "You are a careful release engineer. Commit cleanly or fail loudly."
 tools = ["read", "git_read", "git_write"]
 

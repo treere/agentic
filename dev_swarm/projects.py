@@ -11,8 +11,29 @@ import json
 from pathlib import Path
 from typing import Any
 
+from . import tools_git
 from .store import RunStore
 from .workspace import Workspace
+
+
+def collect_branch_diff(row: dict[str, Any]) -> dict[str, Any]:
+    """Branch diff for a stored run row (shared by service, MCP, CLI export).
+
+    Raises ValueError when the run has no committed branch yet or the
+    branch is unknown to the workspace.
+    """
+    integration = row.get("integration")
+    if isinstance(integration, str):
+        try:
+            integration = json.loads(integration) if integration else None
+        except Exception:
+            integration = None
+    branch = (integration or {}).get("branch")
+    if not branch:
+        raise ValueError(f"run {row.get('run_id', '?')} has no committed branch yet")
+    ws = Workspace(row["workspace_dir"])
+    return tools_git.branch_diff(ws, branch,
+                                 base_ref=(integration or {}).get("base_commit") or "")
 
 
 def resolved(path: str) -> str:
