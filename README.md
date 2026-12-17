@@ -69,6 +69,7 @@ Start the service (API + dashboard + background execution):
 ```bash
 dev-swarm serve --port 8765 --db .dev_swarm.db
 # dashboard: http://127.0.0.1:8765/
+# --workers N: parallel run threads in the executor pool (default 4)
 ```
 
 Binding beyond loopback (e.g. `--host 0.0.0.0` for LAN access from a phone)
@@ -435,14 +436,18 @@ args = ["--allowed-root", "/home/you/projects"]
 ```
 
 Trust model: over stdio the server is a local subprocess your client launches,
-so it is exactly as trusted as the client. The optional HTTP transport is a
-privileged control plane — keep it on localhost unless you understand the
-exposure (same caution as `dev-swarm serve` on a LAN).
+so it is exactly as trusted as the client. The optional HTTP transport has
+no auth and therefore binds loopback only — the server refuses non-loopback
+hosts; use stdio whenever a client can launch the process itself.
 
 ## Safety
 
 - All file/shell/git operations are bound to `--dir`; path escapes are rejected.
-- Commands run with cwd forced to the workspace + timeout.
+- Coder file writes are rejected anywhere inside `.git` (symlinks included),
+  and existing test files are append-only (the reviewer rejects rewrites of
+  tests and any change to test-runner config files).
+- Commands run with cwd forced to the workspace + timeout; on timeout or
+  cancel the whole process group is killed, not just the direct child.
 - Commits land on `agent/<run-id>-<slug>`; push to `main`/`master` is refused
   and push is off unless `--push` is given.
 - Secrets are redacted from traces/logs.
@@ -452,6 +457,14 @@ exposure (same caution as `dev-swarm serve` on a LAN).
 - `dev_swarm/models.py` — typed contracts
 - `dev_swarm/workspace.py`, `tools_fs.py`, `tools_cmd.py`, `tools_git.py` — scoped tooling
 - `dev_swarm/agents/` — planner/coder/tester/reviewer/integrator
-- `dev_swarm/orchestrator.py` — state machine + retry budget + workspace lock
+- `dev_swarm/orchestrator.py` — pipeline interpreter: steps, retries, workspace lock
+- `dev_swarm/config.py` — TOML pipeline/agents/project config loading
 - `dev_swarm/api.py` — `run_task()` core entry
+- `dev_swarm/executor.py` — background executor (thread pool, cancel, retry)
+- `dev_swarm/store.py` — SQLite run/event store
+- `dev_swarm/projects.py`, `dev_swarm/stats.py`, `dev_swarm/memory.py` — project discovery, statistics, run-memory digest
+- `dev_swarm/service.py` — HTTP API + SSE streams + dashboard backend
+- `dev_swarm/mcp_server.py` — dev-swarm exposed as an MCP control server
+- `dev_swarm/mcp.py`, `dev_swarm/llm.py` — external MCP toolsets; model construction (stock + custom endpoints)
+- `dev_swarm/dotenv.py`, `dev_swarm/observability.py` — per-run env scoping; spans, events, secret redaction
 - `dev_swarm/cli.py` — CLI
