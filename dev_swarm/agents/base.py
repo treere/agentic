@@ -86,7 +86,7 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
     """
     if not model:
         return None
-    from pydantic_ai import RunCancelled
+    from pydantic_ai import RunCancelled, UsageLimitExceeded
 
     from ..llm import (STRUCTURED_UNSUPPORTED, TOOLS_UNSUPPORTED, ModelConfigError, _is_compat_failure,
                       build_agent, cancellation_bridge, is_custom,
@@ -120,7 +120,7 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
                     if model not in STRUCTURED_UNSUPPORTED:
                         try:
                             return _structured_call()
-                        except (ModelConfigError, RunCancelled):
+                        except (ModelConfigError, RunCancelled, UsageLimitExceeded):
                             raise
                         except Exception as exc:
                             if native_tools == "on":
@@ -147,7 +147,7 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
                             if u is not None:
                                 usage_sink.append(u)
                         return result.output
-                    except (ModelConfigError, RunCancelled):
+                    except (ModelConfigError, RunCancelled, UsageLimitExceeded):
                         raise
                     except Exception as exc:
                         if native_tools == "on":
@@ -166,7 +166,7 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
                                        usage_limits=usage_limits,
                                        fallback_model=fallback_model)
             return _structured_call()
-    except (ModelConfigError, RunCancelled):
+    except (ModelConfigError, RunCancelled, UsageLimitExceeded):
         raise
     except Exception:
         if native_tools == "on" and is_custom(model):

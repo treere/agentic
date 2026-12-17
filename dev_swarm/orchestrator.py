@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -21,8 +22,11 @@ from .models import (
     RunResult,
     TestReport,
 )
-from .events import ApprovalEvent, ClassifiedEvent, RetryEvent, StepEvent, StepSkippedEvent
+from .events import (ApprovalEvent, BudgetWarningEvent, ClassifiedEvent, RetryEvent,
+                       StepEvent, StepSkippedEvent)
 from .observability import event, redact, span
+from pydantic_ai import UsageLimitExceeded
+
 from .workspace import Workspace
 
 ROLE_PHASE = {
@@ -65,6 +69,7 @@ class StepOutcome:
     feedback: str = ""
     fail_prefix: str = "step failed"
     cancelled: bool = False
+    budget_exceeded: bool = False
 
 
 @dataclass
@@ -92,6 +97,7 @@ class _RunContext:
     memory_digest: str = ""
     kind: str = "feature"  # classified task kind driving `when` routing
     histories: dict[str, list] = field(default_factory=dict)  # per-agent message histories
+    failure_fingerprints: dict[str, str] = field(default_factory=dict)  # step -> last failure fingerprint
 
 
 def _trim_history(hist: list, max_turns: int = 20) -> None:
@@ -227,6 +233,11 @@ def _run_agent_step(
     if role == "planner":
         try:
             plan = roles.plan(ctx)
+        except UsageLimitExceeded:
+            _attempt(run_ctx, step_name, role, False, "token budget exceeded in model call")
+            return StepOutcome(ok=False, budget_exceeded=True,
+                               feedback="token budget exceeded in model call",
+                               fail_prefix="budget exceeded")
         except Exception as exc:
             _attempt(run_ctx, step_name, role, False, f"planner failed: {exc}", str(exc))
             return StepOutcome(ok=False, feedback=f"planner failed: {exc}", fail_prefix=prefix)
@@ -246,6 +257,11 @@ def _run_agent_step(
             return StepOutcome(ok=False, feedback="no plan available (run a planner step first)", fail_prefix=prefix)
         try:
             run_ctx.change = roles.code(ctx, run_ctx.plan, build_coder_brief(run_ctx))
+        except UsageLimitExceeded:
+            _attempt(run_ctx, step_name, role, False, "token budget exceeded in model call")
+            return StepOutcome(ok=False, budget_exceeded=True,
+                               feedback="token budget exceeded in model call",
+                               fail_prefix="budget exceeded")
         except Exception as exc:
             _attempt(run_ctx, step_name, role, False, f"coder failed: {exc}", str(exc))
             return StepOutcome(ok=False, feedback=f"coder failed: {exc}", fail_prefix=prefix)
@@ -256,6 +272,11 @@ def _run_agent_step(
     if role == "tester":
         try:
             report = roles.test(ctx)
+        except UsageLimitExceeded:
+            _attempt(run_ctx, step_name, role, False, "token budget exceeded in model call")
+            return StepOutcome(ok=False, budget_exceeded=True,
+                               feedback="token budget exceeded in model call",
+                               fail_prefix="budget exceeded")
         except Exception as exc:
             report = TestReport(passed=False, error=f"tester crashed: {exc}")
         run_ctx.report = report
@@ -275,6 +296,11 @@ def _run_agent_step(
                                fail_prefix=prefix)
         try:
             verdict = roles.review(ctx, run_ctx.plan, run_ctx.change, run_ctx.report)
+        except UsageLimitExceeded:
+            _attempt(run_ctx, step_name, role, False, "token budget exceeded in model call")
+            return StepOutcome(ok=False, budget_exceeded=True,
+                               feedback="token budget exceeded in model call",
+                               fail_prefix="budget exceeded")
         except Exception as exc:
             _attempt(run_ctx, step_name, role, False, f"reviewer crashed: {exc}", str(exc))
             return StepOutcome(ok=False, feedback=f"reviewer crashed: {exc}", fail_prefix=prefix)
@@ -524,6 +550,9 @@ def run_pipeline(
     try:
         with span("run", run_id=result.run_id, task=task[:120]):
             event(result.run_id, "classified", **ClassifiedEvent(task_kind=run_ctx.kind, source=_kind_source).model_dump(exclude_none=True))
+            if not getattr(config, "max_tokens", 0):
+                event(result.run_id, "budget_warning",
+                      **BudgetWarningEvent(reason="unlimited").model_dump(exclude_none=True))
             if eff_base and not eff_wt:
                 if tools_git.status(ws):
                     return _fail(result, history,
@@ -615,6 +644,7 @@ def run_pipeline(
                     _step_tokens = (_ti, _to)
                     run_ctx.tokens_total += _ti + _to
                 if outcome.ok:
+                    run_ctx.failure_fingerprints.pop(step.name, None)
                     run_ctx.feedback = ""
                     for w in ctx.runtime_warnings:
                         if w not in result.warnings:
@@ -625,6 +655,18 @@ def run_pipeline(
                 # cancellation cuts through retry/failure handling
                 if outcome.cancelled or (cancel is not None and cancel.is_set()):
                     return _cancelled(result, history, ws=exec_ws)
+                if outcome.budget_exceeded:
+                    _emit_step_event(result.run_id, step, outcome, ctx, _t0, role, _step_tokens)
+                    return _fail(result, history, outcome.feedback, ws=exec_ws)
+                _fingerprint = re.sub(r"\d+(?:\.\d+)?s\b", "<t>",
+                                      re.sub(r"\s+", " ", (outcome.feedback or "").lower())).strip()[:500]
+                if run_ctx.failure_fingerprints.get(step.name) == _fingerprint:
+                    _emit_step_event(result.run_id, step, outcome, ctx, _t0, role, _step_tokens)
+                    return _fail(result, history,
+                                 f"no progress: identical failure repeated at step {step.name!r}: "
+                                 f"{(outcome.feedback or '')[:200]}",
+                                 ws=exec_ws)
+                run_ctx.failure_fingerprints[step.name] = _fingerprint
                 # failure: route or abort
                 run_ctx.feedback = outcome.feedback
                 for w in ctx.runtime_warnings:

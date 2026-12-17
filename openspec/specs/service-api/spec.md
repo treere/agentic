@@ -160,3 +160,10 @@ When `DEV_SWARM_DAILY_TOKEN_BUDGET` is set (> 0), submits SHALL be rejected befo
 - **WHEN** today's usage for the workspace is at the cap and a new run is submitted
 - **THEN** submission fails with a budget error and no run is created
 
+### Requirement: Budget events are stored like other step events
+`budget_warning` and budget/no-progress failures SHALL appear in the run's stored event stream with the same shapes as other step events, so existing history/stats consumers keep working.
+
+#### Scenario: Post-mortem shows the stop reason
+- **WHEN** a run stops for budget or no-progress
+- **THEN** its event stream contains the terminating event/error text
+

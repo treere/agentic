@@ -27,9 +27,17 @@ def test_fallback_capability_when_configured():
 
 def test_usage_limit_breach_is_not_silent_success():
     # total_tokens_limit=1: even the trivial TestModel call exceeds it.
-    out = try_llm(dict, "sys", "hi", "test",
-                  usage_limits=UsageLimits(total_tokens_limit=1))
-    assert out is None  # generic failure -> None (heuristic decision is caller's)
+    # Breaches propagate as UsageLimitExceeded (orchestrator fast-fails);
+    # they must never degrade to a silent heuristic fallback.
+    from pydantic_ai import UsageLimitExceeded
+
+    try:
+        try_llm(dict, "sys", "hi", "test",
+                usage_limits=UsageLimits(total_tokens_limit=1))
+        raised = False
+    except UsageLimitExceeded:
+        raised = True
+    assert raised
 
 
 def test_usage_limits_pass_through_normal_call():

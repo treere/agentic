@@ -42,3 +42,7 @@ class RetryEvent(BaseModel):
     step: str
     target: str
     feedback: str
+
+
+class BudgetWarningEvent(BaseModel):
+    reason: str
