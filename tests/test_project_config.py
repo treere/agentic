@@ -136,12 +136,11 @@ def test_init_scaffolds_validates_and_protects(git_repo: Path):
     dest = git_repo / ".devswarm"
     assert cli_main(["init", "--dir", str(git_repo)]) == 0
     assert (dest / "pipeline.toml").is_file()
-    assert sorted(p.stem for p in (dest / "agents").glob("*.md")) == [
-        "coder", "integrator", "planner", "reviewer", "tester"]
-    assert (dest / "skills" / "example" / "SKILL.md").is_file()
+    # minimal by default: no prompt files, no example skill
+    assert sorted(p.name for p in dest.rglob("*") if p.is_file()) == ["pipeline.toml"]
     cfg = load_pipeline(dest)  # scaffold passes validation
     assert len(cfg.steps) == 5
-    assert len(cfg.agents) == 5
+    assert len(cfg.agents) == 5  # implicit default agents synthesized by role
     assert cli_main(["init", "--dir", str(git_repo)]) == 1  # refuse overwrite
     assert cli_main(["init", "--dir", str(git_repo), "--force"]) == 0
     assert cli_main(["init", "--dir", "/nope/missing"]) == 2

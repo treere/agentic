@@ -263,13 +263,22 @@ up automatically, no flags needed. Precedence, in order:
 explicit `--config` flag > workspace `devswarm.toml` > built-in default.
 
 ```bash
-# Scaffold a commented starter in your repo, then edit it
-dev-swarm init --dir /path/to/repo
-dev-swarm validate-config /path/to/repo/devswarm.toml
+# Scaffold a minimal setup in your repo (run inside it, or pass --dir),
+# then edit the few lines you actually need to change
+dev-swarm init
+dev-swarm validate-config .devswarm
 
-# This now uses /path/to/repo/devswarm.toml on its own
+# This now uses the repo's .devswarm/pipeline.toml on its own
 dev-swarm run --task "..." --dir /path/to/repo
 ```
+
+The minimal scaffold is a single `.devswarm/pipeline.toml` (~25 lines):
+the standard steps plus guidance comments. Steps referencing
+`agent.planner`, `agent.coder`, `agent.tester`, `agent.reviewer`, or
+`agent.integrator` use built-in defaults — add an `[[agents]]` block
+only to override a role (model, tools, skills, MCP servers). Prefer the
+old verbose scaffold (full pipeline copy + editable prompt files +
+example skill)? `dev-swarm init --full`.
 
 A service serves many projects at once: the pipeline is resolved per submit
 from the target workspace and snapshotted for the run (mid-run edits don't

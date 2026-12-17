@@ -182,8 +182,8 @@ def test_init_scaffolds_directory(git_repo: Path):
     assert cli_main(["init", "--dir", str(git_repo)]) == 0
     d = git_repo / ".devswarm"
     assert (d / "pipeline.toml").is_file()
-    agents = sorted((d / "agents").glob("*.md"))
-    assert [p.stem for p in agents] == ["coder", "integrator", "planner", "reviewer", "tester"]
+    # minimal default: single file, implicit agents (no prompt copies)
+    assert sorted(p.name for p in d.rglob("*") if p.is_file()) == ["pipeline.toml"]
     assert cli_main(["validate-config", str(d)]) == 0
     assert cli_main(["init", "--dir", str(git_repo)]) == 1  # refuse overwrite
     assert cli_main(["init", "--dir", str(git_repo), "--force"]) == 0

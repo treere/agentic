@@ -288,6 +288,15 @@ class PipelineConfig(BaseModel):
     def _check_refs(self) -> PipelineConfig:
         if self.project.worktree_default and not self.project.worktree_supported:
             raise ValueError("[project] worktree_default=true requires worktree_supported=true")
+        # Implicit default agents: a step may reference agent.<role> without
+        # an [[agents]] block; synthesize the built-in default for that role.
+        # An explicit block for the same name wins wholesale.
+        defined = {a.name for a in self.agents}
+        for step in self.steps:
+            agent_name = step.agent_name()
+            if agent_name and agent_name not in defined and agent_name in ROLES:
+                self.agents.append(AgentDef(name=agent_name, role=agent_name))
+                defined.add(agent_name)
         names = [a.name for a in self.agents]
         dupes = {n for n in names if names.count(n) > 1}
         if dupes:
