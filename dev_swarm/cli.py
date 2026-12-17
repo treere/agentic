@@ -25,6 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--push", action="store_true", help="Allow push of the task branch (default: commit only).")
     r.add_argument("--open-pr", action="store_true", help="Open a PR after a successful run (requires --push).")
     r.add_argument("--worktree", action="store_true", help="Run in an isolated git worktree (parallel-safe).")
+    r.add_argument("--skip-approvals", action="store_true", help="Auto-approve pipeline approval gates (recorded as events).")
     r.add_argument("--base-branch", default="", help="Start from this branch (default: project config or current HEAD).")
     r.add_argument("--model", default=None, help="pydantic-ai model string (unset = heuristic fallback).")
     r.add_argument("--store-dir", default=".dev_swarm_runs")
@@ -61,8 +62,14 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--push", action="store_true")
     b.add_argument("--open-pr", action="store_true")
     b.add_argument("--worktree", action="store_true")
+    b.add_argument("--skip-approvals", action="store_true")
     b.add_argument("--base-branch", default="")
     b.add_argument("--model", default=None)
+
+    ap = sub.add_parser("approve", help="Resolve an approval gate of a service run.")
+    ap.add_argument("run_id")
+    ap.add_argument("--reject", action="store_true", help="Reject instead of approve.")
+    ap.add_argument("--server", default="http://127.0.0.1:8765")
 
     w = sub.add_parser("watch", help="Stream a service run's events until it finishes.")
     w.add_argument("run_id")
@@ -108,6 +115,21 @@ def build_parser() -> argparse.ArgumentParser:
     mc.add_argument("--host", default="127.0.0.1")
     mc.add_argument("--port", type=int, default=8766)
     return p
+
+
+def _stdin_approval_waiter(run_id: str, step) -> str:
+    """Foreground prompt at an approval gate; EOF defaults to reject."""
+    print(f"\nApproval required before step {step.name!r} (run {run_id}).", flush=True)
+    while True:
+        try:
+            answer = input("[a]pprove / [r]eject: ").strip().lower()
+        except EOFError:
+            return "reject"
+        if answer in ("a", "approve", ""):
+            return "approve"
+        if answer in ("r", "reject"):
+            return "reject"
+        print("please answer 'a' or 'r'")
 
 
 def _token_headers() -> dict[str, str]:
@@ -225,6 +247,7 @@ def main(argv: list[str] | None = None) -> int:
             "task": args.task, "workspace_dir": args.dir,
             "max_iterations": args.max_iterations,
             "allow_push": args.push, "open_pr": args.open_pr, "worktree": args.worktree,
+            "skip_approvals": args.skip_approvals,
             "base_branch": args.base_branch,
             "model": args.model,
         }).encode()
@@ -246,6 +269,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "watch":
         outcome = _watch(args.server.rstrip("/"), args.run_id)
         return 0 if outcome == "DONE" else 1
+    if args.cmd == "approve":
+        decision = "reject" if args.reject else "approve"
+        body = json.dumps({"decision": decision}).encode()
+        req = urllib.request.Request(
+            f"{args.server.rstrip('/')}/runs/{args.run_id}/approve", data=body,
+            headers={"Content-Type": "application/json", **_token_headers()})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                json.load(resp)
+        except urllib.error.HTTPError as exc:
+            print(f"approve failed ({exc.code}): {exc.read().decode()[:300]}", file=sys.stderr)
+            return 1
+        except OSError as exc:
+            print(f"cannot reach server {args.server}: {exc}", file=sys.stderr)
+            return 1
+        print(f"{decision}d run {args.run_id}" if decision == "approve" else f"rejected run {args.run_id}")
+        return 0
     if args.cmd == "history":
         return _cmd_history(args)
     if args.cmd == "export":
@@ -300,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
             max_iterations=args.max_iterations,
             command_timeout=args.timeout,
             allow_push=args.push, open_pr=args.open_pr, worktree=args.worktree,
+            skip_approvals=args.skip_approvals,
             base_branch=args.base_branch,
             model=args.model,
             store_dir=args.store_dir,
@@ -319,8 +360,9 @@ def main(argv: list[str] | None = None) -> int:
         from .memory import digest_from_db
 
         digest = digest_from_db(args.db, str(ws))
+    waiter = (lambda _rid, _step: "auto_approve") if args.skip_approvals else _stdin_approval_waiter
     res = run_task(args.task, str(ws), config, pipeline=pipeline, pipeline_source=source,
-                   memory_digest=digest)
+                   memory_digest=digest, approval_waiter=waiter)
     print(f"run {res.run_id}: {res.outcome} (iterations={res.iterations})")
     print(f"phases: {' -> '.join(res.phase_history)}")
     if res.integration and res.integration.branch:

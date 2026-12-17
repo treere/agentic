@@ -35,8 +35,13 @@ class SubmitRequest(BaseModel):
     allow_push: bool = False
     open_pr: bool = False
     worktree: bool = False
+    skip_approvals: bool = False
     base_branch: str = ""
     model: str | None = None
+
+
+class ApproveRequest(BaseModel):
+    decision: str = Field(pattern="^(approve|reject)$")
 
 
 from .projects import present_run as _present_run
@@ -112,6 +117,7 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
             max_iterations=req.max_iterations, max_tokens=req.max_tokens,
             command_timeout=req.command_timeout,
             allow_push=req.allow_push, open_pr=req.open_pr, worktree=req.worktree,
+            skip_approvals=req.skip_approvals,
             base_branch=req.base_branch,
             model=req.model,
         )
@@ -169,8 +175,17 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         if row is None:
             raise HTTPException(404, f"unknown run id: {run_id}")
         row["active"] = executor.is_active(run_id)
+        row["awaiting_approval"] = executor.pending_approval(run_id)
         row["project_id"] = _project_id(row["workspace_dir"]) if row.get("workspace_dir") else None
         return _present_run(row)
+
+    @app.post("/runs/{run_id}/approve")
+    def approve_run(run_id: str, req: ApproveRequest) -> dict[str, Any]:
+        if store.get_run(run_id) is None:
+            raise HTTPException(404, f"unknown run id: {run_id}")
+        if not executor.approve(run_id, req.decision == "approve"):
+            raise HTTPException(409, f"run {run_id} is not waiting at an approval gate")
+        return {"run_id": run_id, "decision": req.decision}
 
     @app.get("/runs/{run_id}/events")
     async def stream_events(run_id: str) -> StreamingResponse:

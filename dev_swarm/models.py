@@ -30,6 +30,7 @@ class RunConfig(BaseModel):
     allow_push: bool = False
     open_pr: bool = False
     worktree: bool = False
+    skip_approvals: bool = False  # auto-approve pipeline approval gates (recorded)
     base_branch: str = ""
     model: str | None = None  # pydantic-ai model string, e.g. "openai:gpt-4o-mini" or "openai-codex:..."
     # "" = do not write a per-run JSON file (service/library runs use the

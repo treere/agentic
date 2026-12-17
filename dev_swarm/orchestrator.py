@@ -400,6 +400,7 @@ def run_pipeline(
     run_id: str | None = None, roles: Roles | None = None,
     cancel: threading.Event | None = None, pipeline_source: str = "",
     memory_digest: str = "",
+    approval_waiter=None,
 ) -> RunResult:
     roles = roles or Roles()
     result = RunResult(task=task, workspace_dir=str(workspace_dir))
@@ -483,6 +484,36 @@ def run_pipeline(
                     return _fail(result, history,
                                  f"token budget exceeded: {run_ctx.tokens_total}>{config.max_tokens}", ws=exec_ws)
                 step = pipeline.steps[idx]
+                if step.gate:
+                    event(result.run_id, "approval_requested", step=step.name)
+                    if approval_waiter is None:
+                        msg = (f"approval gate at step {step.name!r} has no approver "
+                                 "(no waiter configured for this run)")
+                        _attempt(run_ctx, step.name, "gate", False, msg)
+                        return _fail(result, history, msg, ws=exec_ws)
+                    decision = approval_waiter(result.run_id, step)
+                    if cancel is not None and cancel.is_set():
+                        return _cancelled(result, history, ws=exec_ws)
+                    if decision == "approve":
+                        event(result.run_id, "approval_granted", step=step.name)
+                        _attempt(run_ctx, step.name, "gate", True, "approved by human")
+                    elif decision == "auto_approve":
+                        event(result.run_id, "approval_granted", step=step.name, auto=True)
+                        _attempt(run_ctx, step.name, "gate", True, "auto-approved (skip_approvals)")
+                    elif decision == "timeout" and step.gate_on_timeout == "approve":
+                        event(result.run_id, "approval_granted", step=step.name,
+                              auto=True, timeout=True)
+                        _attempt(run_ctx, step.name, "gate", True, "auto-approved on timeout")
+                    elif decision == "timeout":
+                        event(result.run_id, "approval_timeout", step=step.name)
+                        _attempt(run_ctx, step.name, "gate", False, "approval timed out")
+                        return _fail(result, history,
+                                     f"approval timed out at step {step.name!r}", ws=exec_ws)
+                    else:  # "reject"
+                        event(result.run_id, "approval_rejected", step=step.name)
+                        _attempt(run_ctx, step.name, "gate", False, "rejected by human")
+                        return _fail(result, history,
+                                     f"approval rejected at step {step.name!r}", ws=exec_ws)
                 ctx = AgentContext(ws=exec_ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
                                    step=step, mcp_servers=pipeline.mcp.servers,
                                    extra_context=recent_command_context(run_ctx),
@@ -565,13 +596,14 @@ def run_orchestration(
     task: str, workspace_dir: str, config: RunConfig, run_id: str | None = None,
     roles: Roles | None = None, pipeline: PipelineConfig | None = None,
     cancel: threading.Event | None = None, pipeline_source: str = "",
-    memory_digest: str = "",
+    memory_digest: str = "", approval_waiter=None,
 ) -> RunResult:
     if pipeline is None:
         pipeline, resolved = resolve_pipeline(None, workspace_dir)
         pipeline_source = pipeline_source or resolved
     return run_pipeline(task, workspace_dir, config, pipeline, run_id=run_id, roles=roles,
-                        cancel=cancel, pipeline_source=pipeline_source, memory_digest=memory_digest)
+                        cancel=cancel, pipeline_source=pipeline_source, memory_digest=memory_digest,
+                        approval_waiter=approval_waiter)
 
 
 def _cancelled(result: RunResult, history: list[str], ws: Workspace | None = None) -> RunResult:

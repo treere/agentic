@@ -30,6 +30,7 @@ class Executor:
         self._tokens: dict[str, threading.Event] = {}
         self._active: dict[str, str] = {}  # resolved workspace root -> run_id
         self._futures: dict[str, Future] = {}
+        self._approvals: dict[str, dict] = {}  # run_id -> pending gate {step, event, decision}
         self._lock = threading.Lock()
 
     def submit(
@@ -86,9 +87,10 @@ class Executor:
             self.store.create_run(run_id, task, key, pipeline_source=source, owner_pid=os.getpid())
             if request is not None:
                 self.store.save_request(run_id, {**request, "pipeline_source": source})
+            waiter = lambda rid, step: self._wait_approval(rid, step, bool(config_eff.skip_approvals))
             fut = self._pool.submit(self._run, run_id, task, key, config_eff, roles,
                                         pipe, token, source, env_snapshot, memory_digest,
-                                        lock_key)
+                                        lock_key, waiter)
             self._futures[run_id] = fut
         event(run_id, "submitted", workspace=key)
         return run_id
@@ -114,23 +116,67 @@ class Executor:
             allow_push=stored.get("allow_push", False),
             open_pr=stored.get("open_pr", False),
             worktree=stored.get("worktree", False),
+            skip_approvals=stored.get("skip_approvals", False),
             base_branch=stored.get("base_branch", ""),
             model=stored.get("model"),
         )
         return self.submit(stored["task"], stored["workspace_dir"], config, request=stored)
 
+    def _wait_approval(self, run_id: str, step, skip: bool = False) -> str:
+        """Block until a human decides at a gate (or cancel/timeout).
+
+        Returns "approve" | "reject" | "timeout" | "auto_approve".
+        """
+        if skip:
+            return "auto_approve"
+        import time as _time
+
+        entry: dict = {"step": step.name, "event": threading.Event(), "decision": None}
+        with self._lock:
+            self._approvals[run_id] = entry
+        try:
+            self.store.update_run(run_id, {"phase": "approval"})
+            token = self._tokens.get(run_id)
+            deadline = (_time.monotonic() + step.gate_timeout) if step.gate_timeout > 0 else None
+            while True:
+                if entry["event"].wait(timeout=0.25):
+                    return entry["decision"] or "reject"
+                if token is not None and token.is_set():
+                    return "reject"  # orchestrator converts via its cancel check
+                if deadline is not None and _time.monotonic() >= deadline:
+                    return "timeout"
+        finally:
+            with self._lock:
+                self._approvals.pop(run_id, None)
+
+    def approve(self, run_id: str, approved: bool) -> bool:
+        """Resolve a pending gate. False when the run is not waiting."""
+        with self._lock:
+            entry = self._approvals.get(run_id)
+            if entry is None or entry.get("decision") is not None:
+                return False
+            entry["decision"] = "approve" if approved else "reject"
+        entry["event"].set()
+        return True
+
+    def pending_approval(self, run_id: str) -> str | None:
+        """Gated step name while the run waits for a decision, else None."""
+        with self._lock:
+            entry = self._approvals.get(run_id)
+            return entry["step"] if entry and entry.get("decision") is None else None
+
     def _run(self, run_id: str, task: str, workspace_dir: str, config: RunConfig,
                roles: Roles | None, pipeline: PipelineConfig | None,
                cancel: threading.Event, pipeline_source: str = "",
                env_snapshot: dict | None = None, memory_digest: str = "",
-               lock_key: str | None = None) -> None:
+               lock_key: str | None = None, approval_waiter=None) -> None:
         from .dotenv import scoped_env
 
         try:
             with scoped_env(env_snapshot or {}):
                 result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id,
                                   pipeline=pipeline, cancel=cancel, pipeline_source=pipeline_source,
-                                  memory_digest=memory_digest)
+                                  memory_digest=memory_digest, approval_waiter=approval_waiter)
             self.store.save_result(result)
         except Exception as exc:  # never let the thread die silently
             self.store.append_event(run_id, "failed", {"error": str(exc)[:300]})
@@ -140,6 +186,7 @@ class Executor:
                 self._active.pop(lock_key or workspace_dir, None)
                 self._futures.pop(run_id, None)
                 self._tokens.pop(run_id, None)
+                self._approvals.pop(run_id, None)
 
     def is_active(self, run_id: str) -> bool:
         with self._lock:
@@ -157,6 +204,11 @@ class Executor:
         """Mark in-flight runs interrupted; stop accepting new work."""
         with self._lock:
             pending = dict(self._active)
+            waiting = list(self._approvals.values())
+        for entry in waiting:  # release gate waiters so worker threads can exit
+            if entry.get("decision") is None:
+                entry["decision"] = "reject"
+            entry["event"].set()
         for ws_key, run_id in pending.items():
             self.store.append_event(run_id, "interrupted", {"workspace": ws_key})
             self.store.update_run(run_id, {"outcome": "INTERRUPTED", "phase": "failed",

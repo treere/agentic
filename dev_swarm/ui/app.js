@@ -1,7 +1,7 @@
 /* dev-swarm dashboard. Vanilla JS, no dependencies. API: GET /runs, /runs/:id, /runs/:id/events, /runs/:id/diff, POST /runs, /runs/:id/retry, DELETE /runs/:id. */
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const KINDS = ["submitted", "phase", "retry", "failed", "done", "cancelled", "interrupted", "result"];
+const KINDS = ["submitted", "phase", "approval_requested", "approval_granted", "approval_rejected", "approval_timeout", "retry", "failed", "done", "cancelled", "interrupted", "result"];
 // Optional API token (password-protected LAN deploys): ?token=... on first
 // load is stored once; APIs send it as a header, EventSource as a query.
 const swarmToken = (() => {
@@ -290,6 +290,8 @@ async function showRun(runId, follow) {
         ${r.error ? `<dt>error</dt><dd class="error">${esc(r.error.slice(0, 400))}</dd>` : ""}
       </dl>
       ${stepper(r.phase_history || [], r.outcome)}
+      ${r.awaiting_approval ? `<div class="card"><b>Approval required</b> before step <span class="mono">${esc(r.awaiting_approval)}</span>
+        <button id="approveBtn">Approve</button> <button id="rejectBtn" class="danger">Reject</button></div>` : ""}
       <div class="actions">
         ${term ? `<button id="retryBtn">Retry with same parameters</button>` : `<button id="cancelBtn" class="danger">Cancel run</button>`}
         <button id="exportBtn" class="ghost">Export JSON</button>
@@ -307,6 +309,16 @@ async function showRun(runId, follow) {
     const nid = (await api(`/runs/${runId}/retry`, { method: "POST" })).run_id;
     toast(`resubmitted as ${nid}`);
     location.hash = `#/runs/${nid}`;
+  });
+  const ab = $("#approveBtn");
+  if (ab) ab.onclick = () => armOrFire(ab, async () => {
+    await api(`/runs/${runId}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision: "approve" }) });
+    toast("approved");
+  });
+  const rj = $("#rejectBtn");
+  if (rj) rj.onclick = () => armOrFire(rj, async () => {
+    await api(`/runs/${runId}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision: "reject" }) });
+    toast("rejected");
   });
   const kb = $("#cancelBtn");
   if (kb) kb.onclick = () => armOrFire(kb, async () => {

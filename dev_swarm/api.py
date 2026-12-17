@@ -18,6 +18,7 @@ def run_task(
     roles: Roles | None = None, run_id: str | None = None,
     pipeline: PipelineConfig | None = None, cancel: threading.Event | None = None,
     pipeline_source: str = "", memory_digest: str = "",
+    approval_waiter=None,
 ) -> RunResult:
     config = config or RunConfig()
     if pipeline is None:
@@ -25,7 +26,8 @@ def run_task(
         pipeline_source = pipeline_source or resolved
     result = run_orchestration(task, workspace_dir, config, run_id=run_id or uuid4().hex[:12],
                                roles=roles, pipeline=pipeline, cancel=cancel,
-                               pipeline_source=pipeline_source or "explicit:provided", memory_digest=memory_digest)
+                               pipeline_source=pipeline_source or "explicit:provided", memory_digest=memory_digest,
+                               approval_waiter=approval_waiter)
     event(result.run_id, "result", outcome=result.outcome)
     _persist(result, config.store_dir)
     return result

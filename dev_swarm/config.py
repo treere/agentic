@@ -122,6 +122,10 @@ class StepDef(BaseModel):
     retry_from: str | None = None
     verify: bool = False
     on_fail: Literal["abort", "retry_step"] = "abort"
+    # Human approval gate: pause before this step until approve/reject.
+    gate: bool = False
+    gate_timeout: float = Field(default=0.0, ge=0)  # seconds; 0 = wait forever
+    gate_on_timeout: Literal["abort", "approve"] = "abort"
 
     @field_validator("uses")
     @classmethod

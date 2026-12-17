@@ -68,17 +68,19 @@ class ControlPlane:
     def run_submit(self, task: str, workspace: str, max_iterations: int = 3,
                    max_tokens: int = 0, command_timeout: float = 120.0,
                    allow_push: bool = False, open_pr: bool = False,
-                   worktree: bool = False, base_branch: str = "",
+                   worktree: bool = False, skip_approvals: bool = False,
+                   base_branch: str = "",
                    model: str | None = None) -> dict[str, Any]:
         ws = validate_workspace(workspace, self.roots)
         config = RunConfig(max_iterations=max_iterations, max_tokens=max_tokens,
                            command_timeout=command_timeout, allow_push=allow_push,
-                           open_pr=open_pr, worktree=worktree, base_branch=base_branch,
+                           open_pr=open_pr, worktree=worktree, skip_approvals=skip_approvals,
+                           base_branch=base_branch,
                            model=model)
         request = {"task": task, "workspace_dir": str(ws.root),
                    "max_iterations": max_iterations, "max_tokens": max_tokens,
                    "command_timeout": command_timeout, "allow_push": allow_push,
-                   "open_pr": open_pr, "worktree": worktree,
+                   "open_pr": open_pr, "worktree": worktree, "skip_approvals": skip_approvals,
                    "base_branch": base_branch, "model": model}
         try:
             run_id = self.executor.submit(task, str(ws.root), config, request=request)
@@ -92,6 +94,7 @@ class ControlPlane:
             raise ValueError(f"unknown run id: {run_id}")
         out = present_run(row)
         out["active"] = self.executor.is_active(run_id)
+        out["awaiting_approval"] = self.executor.pending_approval(run_id)
         return out
 
     def run_events(self, run_id: str, limit: int = 100, after_id: int = 0) -> list[dict[str, Any]]:
@@ -120,6 +123,15 @@ class ControlPlane:
         except WorkspaceBusyError as exc:
             raise ValueError(str(exc)) from exc
         return {"run_id": new_id}
+
+    def run_approve(self, run_id: str, decision: str) -> dict[str, Any]:
+        if decision not in ("approve", "reject"):
+            raise ValueError(f"decision must be 'approve' or 'reject', got {decision!r}")
+        if self.store.get_run(run_id) is None:
+            raise ValueError(f"unknown run id: {run_id}")
+        if not self.executor.approve(run_id, decision == "approve"):
+            raise ValueError(f"run {run_id} is not waiting at an approval gate")
+        return {"run_id": run_id, "decision": decision}
 
     def run_cancel(self, run_id: str) -> dict[str, Any]:
         row = self.store.get_run(run_id)
@@ -232,12 +244,14 @@ def create_mcp_server(store_path: str | Path = ".dev_swarm.db",
     @tool()
     def run_submit(task: str, workspace: str, max_iterations: int = 3, max_tokens: int = 0,
                    command_timeout: float = 120.0, allow_push: bool = False,
-                   open_pr: bool = False, worktree: bool = False, base_branch: str = "",
+                   open_pr: bool = False, worktree: bool = False, skip_approvals: bool = False,
+                   base_branch: str = "",
                    model: str | None = None) -> dict[str, Any]:
         """Submit a task to a workspace; returns the new run_id immediately."""
         return plane.run_submit(task, workspace, max_iterations=max_iterations,
                                 max_tokens=max_tokens, command_timeout=command_timeout,
                                 allow_push=allow_push, open_pr=open_pr, worktree=worktree,
+                                skip_approvals=skip_approvals,
                                 base_branch=base_branch, model=model)
 
     @tool(read_only=True)
@@ -254,6 +268,11 @@ def create_mcp_server(store_path: str | Path = ".dev_swarm.db",
     def run_retry(run_id: str) -> dict[str, Any]:
         """Resubmit a finished run with its stored parameters; returns the new run_id."""
         return plane.run_retry(run_id)
+
+    @tool()
+    def run_approve(run_id: str, decision: str) -> dict[str, Any]:
+        """Resolve a pending approval gate with decision 'approve' or 'reject'."""
+        return plane.run_approve(run_id, decision)
 
     @tool()
     def run_cancel(run_id: str) -> dict[str, Any]:
