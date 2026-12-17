@@ -24,6 +24,9 @@ Anything else is passed straight to pydantic-ai (e.g. "openai:gpt-4o-mini",
 from __future__ import annotations
 
 import os
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from .dotenv import env_get
 
@@ -78,8 +81,40 @@ def usage_tuple(result) -> tuple[int, int] | None:
         return None
 
 
+@contextmanager
+def cancellation_bridge(cancel_event: threading.Event | None) -> Iterator[object | None]:
+    """Yield a pydantic-ai CancellationToken bridged from a threading.Event.
+
+    A daemon watcher thread polls the event and cancels the token; it stops
+    when the call finishes (done event), so successful calls leak nothing.
+    Yields None when no cancel event is supplied.
+    """
+    if cancel_event is None:
+        yield None
+        return
+    from pydantic_ai import CancellationToken
+
+    token = CancellationToken()
+    done = threading.Event()
+
+    def _watch() -> None:
+        while not done.is_set():
+            if cancel_event.wait(timeout=0.1):
+                token.cancel()
+                return
+
+    watcher = threading.Thread(target=_watch, daemon=True, name="cancel-bridge")
+    watcher.start()
+    try:
+        yield token
+    finally:
+        done.set()
+
+
 def run_custom_text(output_type: type, system: str, prompt: str, model: str,
-                    session_id: str | None = None, usage_sink: list | None = None):
+                    session_id: str | None = None, usage_sink: list | None = None,
+                    message_history: list | None = None, history_sink: list | None = None,
+                    cancellation_token=None):
     """Run a custom-endpoint model without tool calling (many gateways only
     accept tool_choice="auto"): ask for JSON matching the output schema and
     validate it. Returns the validated object, or None when unparsable."""
@@ -95,7 +130,10 @@ def run_custom_text(output_type: type, system: str, prompt: str, model: str,
         + json.dumps(schema)
     )
     agent = build_agent(str, instruction, model, session_id=session_id)
-    result = agent.run_sync(prompt)
+    result = agent.run_sync(prompt, message_history=message_history or None,
+                            cancellation_token=cancellation_token)
+    if history_sink is not None and hasattr(result, "all_messages"):
+        history_sink[:] = result.all_messages()
     if usage_sink is not None:
         u = usage_tuple(result)
         if u is not None:
@@ -117,15 +155,16 @@ def _llm_timeout() -> float:
 
 
 def build_agent(output_type: type, system: str, model: str, toolsets: list | None = None,
-                session_id: str | None = None):
+                session_id: str | None = None, deps_type: type | None = None):
     """Build a pydantic-ai agent for *model* (custom endpoint or stock string)."""
     if not is_custom(model):
         from pydantic_ai import Agent  # type: ignore
 
         # Bound stock calls too: without a timeout, a stalled endpoint pins
         # the run (and its workspace lock) and ignores operator cancel.
+        extra = {"deps_type": deps_type} if deps_type is not None else {}
         return Agent(model, output_type=output_type, system_prompt=system,  # type: ignore[arg-type]
-                     toolsets=toolsets or [], model_settings={"timeout": _llm_timeout()})
+                     toolsets=toolsets or [], model_settings={"timeout": _llm_timeout()}, **extra)
     base_url = _base_url()
     if not base_url:
         raise ModelConfigError(
@@ -163,5 +202,6 @@ def build_agent(output_type: type, system: str, model: str, toolsets: list | Non
         instance = OpenAIChatModel(name, provider=provider)
     from pydantic_ai import Agent  # type: ignore
 
+    extra = {"deps_type": deps_type} if deps_type is not None else {}
     return Agent(instance, output_type=output_type, system_prompt=system,  # type: ignore[arg-type]
-                 toolsets=toolsets or [], model_settings=settings)
+                 toolsets=toolsets or [], model_settings=settings, **extra)

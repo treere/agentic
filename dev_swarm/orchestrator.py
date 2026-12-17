@@ -90,6 +90,7 @@ class _RunContext:
     tokens_total: int = 0
     memory_digest: str = ""
     kind: str = "feature"  # classified task kind driving `when` routing
+    histories: dict[str, list] = field(default_factory=dict)  # per-agent message histories
 
 
 def _stamp(result: RunResult) -> None:
@@ -534,7 +535,9 @@ def run_pipeline(
                 ctx = AgentContext(ws=exec_ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
                                    step=step, mcp_servers=pipeline.mcp.servers,
                                    extra_context=recent_command_context(run_ctx),
-                                   memory_digest=run_ctx.memory_digest)
+                                   memory_digest=run_ctx.memory_digest,
+                                   message_history=run_ctx.histories.setdefault(
+                                       step.agent_name() or step.name, []))
                 go(_step_phase(step, pipeline))
                 _t0 = time.monotonic()
                 _usage0 = len(getattr(ctx, "token_usage", None) or [])

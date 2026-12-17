@@ -63,21 +63,32 @@ def build_toolsets(names: list[str], servers: dict[str, MCPServerDef],
 
 def run_with_mcp_servers(output_type: type, system: str, prompt: str, model: str,
                          servers: dict[str, MCPServerDef], factory: MCPServerFactory | None = None,
-                         session_id: str | None = None, usage_sink: list | None = None):
+                         session_id: str | None = None, usage_sink: list | None = None,
+                         extra_toolsets: list | None = None, deps=None,
+                         message_history: list | None = None, history_sink: list | None = None,
+                         cancel_event=None):
     """Run one pydantic-ai agent call with MCP toolsets attached (async)."""
     import asyncio
 
     async def _run():
         toolsets = build_toolsets(list(servers), servers, factory)
+        if extra_toolsets:
+            toolsets = toolsets + list(extra_toolsets)
         try:
-            from .llm import build_agent
+            from .llm import build_agent, cancellation_bridge
         except ImportError as exc:
             raise MCPUnavailable(f"llm support is not importable ({exc})")
         try:
-            agent = build_agent(output_type, system, model, toolsets=toolsets, session_id=session_id)
+            agent = build_agent(output_type, system, model, toolsets=toolsets,
+                                session_id=session_id,
+                                deps_type=type(deps) if deps is not None else None)
         except ImportError as exc:
             raise MCPUnavailable(f"pydantic-ai is not installed ({exc})")
-        result = await agent.run(prompt)
+        with cancellation_bridge(cancel_event) as token:
+            result = await agent.run(prompt, message_history=message_history or None,
+                                     deps=deps, cancellation_token=token)
+        if history_sink is not None and hasattr(result, "all_messages"):
+            history_sink[:] = result.all_messages()
         if usage_sink is not None:
             from .llm import usage_tuple
 

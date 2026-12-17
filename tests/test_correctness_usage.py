@@ -92,7 +92,7 @@ def test_try_llm_records_usage(monkeypatch):
         answer: str
 
     class FakeAgent:
-        def run_sync(self, prompt):
+        def run_sync(self, prompt, **kwargs):
             return SimpleNamespace(output=R(answer="OK"),
                                    usage=SimpleNamespace(input_tokens=11, output_tokens=7))
 

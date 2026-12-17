@@ -16,7 +16,7 @@ from .base import AgentContext, run_agent_llm
 _Kind = Literal["bugfix", "feature", "refactor", "docs", "chore"]
 
 _KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("bugfix", (r"\bbug\b", r"\bfix\b", r"\bfixed\b", r"\bcrash", r"\bbroken\b",
+    ("bugfix", (r"\bbugfix\b", r"\bbug\b", r"\bfix\b", r"\bfixed\b", r"\bcrash", r"\bbroken\b",
                 r"\bexception\b", r"\bregression\b", r"\berror\b", r"non funziona",
                 r"si rompe", r"\w+ fails\b")),
     ("docs", (r"\bdocumentation\b", r"\bdocs?\b", r"\breadme\b", r"documenta")),

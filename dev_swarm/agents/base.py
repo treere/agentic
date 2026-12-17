@@ -34,6 +34,7 @@ class AgentContext:
     extra_context: str = ""
     memory_digest: str = ""
     token_usage: list[tuple[int, int]] = field(default_factory=list)
+    message_history: list = field(default_factory=list)  # per-agent conversation, harvested in place
 
 
 def _warn(ctx: AgentContext, message: str) -> None:
@@ -62,29 +63,48 @@ def resolve_prompt(ctx: AgentContext, default: str) -> str:
 
 
 def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
-            session_id: str | None = None, usage_sink: list | None = None) -> T | None:
+            session_id: str | None = None, usage_sink: list | None = None,
+            toolsets: list | None = None, deps=None,
+            message_history: list | None = None, history_sink: list | None = None,
+            cancel_event: threading.Event | None = None) -> T | None:
     """Try a real pydantic-ai call. Returns None when unavailable (no model/package/key).
 
-    Explicit misconfiguration (ModelConfigError) always propagates: a wrongly
-    configured model must fail loudly, never silently fall back to heuristics.
-    Custom endpoints use the text+parse path (no tool calling).
-    When usage_sink is given, reported (input, output) tokens are appended.
+    Explicit misconfiguration (ModelConfigError) and operator cancellation
+    (RunCancelled) always propagate: a wrongly configured model must fail
+    loudly, and a cancelled call must never silently fall back to heuristics.
+    Custom endpoints use the text+parse path (no tool calling; history and
+    cancellation still apply). When usage_sink is given, reported (input,
+    output) tokens are appended. When history_sink is given, it is replaced
+    in place with the full conversation (all_messages()) after the call.
     """
     if not model:
         return None
-    from ..llm import ModelConfigError, build_agent, is_custom, run_custom_text, usage_tuple
+    from pydantic_ai import RunCancelled
+
+    from ..llm import (ModelConfigError, build_agent, cancellation_bridge,
+                      is_custom, run_custom_text, usage_tuple)
 
     try:
-        if is_custom(model):
-            return run_custom_text(output_type, system, prompt, model, session_id,
-                                   usage_sink=usage_sink)
-        result = build_agent(output_type, system, model, session_id=session_id).run_sync(prompt)
-        if usage_sink is not None:
-            u = usage_tuple(result)
-            if u is not None:
-                usage_sink.append(u)
-        return result.output
-    except ModelConfigError:
+        with cancellation_bridge(cancel_event) as token:
+            if is_custom(model):
+                return run_custom_text(output_type, system, prompt, model, session_id,
+                                       usage_sink=usage_sink,
+                                       message_history=message_history,
+                                       history_sink=history_sink,
+                                       cancellation_token=token)
+            agent = build_agent(output_type, system, model, session_id=session_id,
+                                toolsets=toolsets,
+                                deps_type=type(deps) if deps is not None else None)
+            result = agent.run_sync(prompt, message_history=message_history or None,
+                                    deps=deps, cancellation_token=token)
+            if history_sink is not None and hasattr(result, "all_messages"):
+                history_sink[:] = result.all_messages()
+            if usage_sink is not None:
+                u = usage_tuple(result)
+                if u is not None:
+                    usage_sink.append(u)
+            return result.output
+    except (ModelConfigError, RunCancelled):
         raise
     except Exception:
         return None
@@ -110,15 +130,33 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
     if skill_docs:
         skills_text = "\n\n".join(f"## Skill: {name}\n{doc}" for name, doc in skill_docs.items())
         system = f"{system}\n\n# Skills\n\n{skills_text}"
+    # Native read tools (planner/coder with `read` granted): deps = workspace.
+    read_toolsets: list = []
+    deps = None
+    role = getattr(agent_def, "role", None)
+    _rt = getattr(agent_def, "resolved_tools", None)
+    granted = _rt() if callable(_rt) else list(getattr(agent_def, "tools", None) or [])
+    if role in ("planner", "coder") and "read" in granted and getattr(ctx, "ws", None) is not None:
+        from ..agent_tools import build_read_toolset
+
+        read_toolsets = [build_read_toolset()]
+        deps = getattr(ctx, "ws", None)
+    history = getattr(ctx, "message_history", None) or []
+    cancel_event = getattr(ctx, "cancel", None)
     if not wanted:
         return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
-                          usage_sink=getattr(ctx, 'token_usage', None))
+                          usage_sink=getattr(ctx, 'token_usage', None),
+                          toolsets=read_toolsets or None, deps=deps,
+                          message_history=history, history_sink=history,
+                          cancel_event=cancel_event)
     from ..llm import is_custom
 
     if is_custom(model):
         _warn(ctx, "mcp tools need native tool calls, unsupported on custom endpoints; continuing without them")
         return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
-                          usage_sink=getattr(ctx, 'token_usage', None))
+                          usage_sink=getattr(ctx, 'token_usage', None),
+                          message_history=history, history_sink=history,
+                          cancel_event=cancel_event)
     available: dict[str, MCPServerDef] = getattr(ctx, "mcp_servers", None) or {}
     missing = [n for n in wanted if n not in available]
     if missing:
@@ -129,8 +167,15 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
         return run_with_mcp_servers(output_type, system, prompt, model,
                                     {n: available[n] for n in wanted}, factory=MCP_FACTORY,
                                     session_id=getattr(ctx, 'run_id', None),
-                                    usage_sink=getattr(ctx, 'token_usage', None))
+                                    usage_sink=getattr(ctx, 'token_usage', None),
+                                    extra_toolsets=read_toolsets,
+                                    deps=deps,
+                                    message_history=history, history_sink=history,
+                                    cancel_event=cancel_event)
     except MCPUnavailable as exc:
         _warn(ctx, f"mcp unavailable, continuing without tools: {exc}")
         return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
-                          usage_sink=getattr(ctx, 'token_usage', None))
+                          usage_sink=getattr(ctx, 'token_usage', None),
+                          toolsets=read_toolsets or None, deps=deps,
+                          message_history=history, history_sink=history,
+                          cancel_event=cancel_event)

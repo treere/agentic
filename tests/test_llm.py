@@ -120,7 +120,7 @@ def _install_fake_pydantic_ai(monkeypatch, record: dict):
             record["agent"] = {"model": model, "system": system_prompt, "toolsets": toolsets,
                                "settings": kwargs.get("model_settings")}
 
-        def run_sync(self, prompt):
+        def run_sync(self, prompt, **kwargs):
             record["prompt"] = prompt
             return SimpleNamespace(output="out")
 
@@ -196,7 +196,7 @@ def test_run_custom_text_parses_json(monkeypatch):
         def __init__(self, *a, **k):
             pass
 
-        def run_sync(self, prompt):
+        def run_sync(self, prompt, **kwargs):
             return SimpleNamespace(output='Here you go:\n```json\n{"answer": "OK"}\n```')
 
     monkeypatch.setattr(llm_mod, "build_agent", lambda *a, **k: FakeAgent())
@@ -215,7 +215,7 @@ def test_run_custom_text_unparsable_returns_none(monkeypatch):
         def __init__(self, *a, **k):
             pass
 
-        def run_sync(self, prompt):
+        def run_sync(self, prompt, **kwargs):
             return SimpleNamespace(output="not json at all")
 
     monkeypatch.setattr(llm_mod, "build_agent", lambda *a, **k: FakeAgent())
@@ -235,7 +235,7 @@ def test_mcp_plus_custom_warns_and_uses_text(monkeypatch):
         def __init__(self, *a, **k):
             received.update(k)
 
-        def run_sync(self, prompt):
+        def run_sync(self, prompt, **kwargs):
             assert received.get("toolsets", None) is None  # text path: no toolsets
             return SimpleNamespace(output='{"answer": "OK"}')
 

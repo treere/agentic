@@ -72,6 +72,7 @@ def _run(tmp_path: Path, kind: str, name: str = "r", config: RunConfig | None = 
 # -- classifier -----------------------------------------------------------------
 
 def test_classify_task_keywords():
+    assert classify_task("Bugfix: price returns 240") == "bugfix"
     assert classify_task("Fix crash in login") == "bugfix"
     assert classify_task("the test fails with an exception") == "bugfix"
     assert classify_task("Add dark mode") == "feature"
