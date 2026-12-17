@@ -63,3 +63,10 @@ An agent whose resolved tools include `read` SHALL receive the native read tools
 - **WHEN** a coder's tools are set to `["write"]` only
 - **THEN** its model calls run without the read toolset (role tool requirements still validated as today)
 
+### Requirement: Per-agent native tool mode
+Agent definitions SHALL accept `native_tools` (`auto` default, `on`, `off`) controlling native tool attempts on custom endpoints. Invalid values SHALL be rejected at config load.
+
+#### Scenario: Operator disables probing
+- **WHEN** an agent sets `native_tools = "off"`
+- **THEN** its custom-endpoint calls never attempt toolsets
+

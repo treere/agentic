@@ -66,47 +66,76 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
             session_id: str | None = None, usage_sink: list | None = None,
             toolsets: list | None = None, deps=None,
             message_history: list | None = None, history_sink: list | None = None,
-            cancel_event: threading.Event | None = None) -> T | None:
+            cancel_event: threading.Event | None = None,
+            native_tools: str = "auto") -> T | None:
     """Try a real pydantic-ai call. Returns None when unavailable (no model/package/key).
 
     Explicit misconfiguration (ModelConfigError) and operator cancellation
     (RunCancelled) always propagate: a wrongly configured model must fail
     loudly, and a cancelled call must never silently fall back to heuristics.
-    Custom endpoints use the text+parse path (no tool calling; history and
-    cancellation still apply). When usage_sink is given, reported (input,
-    output) tokens are appended. When history_sink is given, it is replaced
-    in place with the full conversation (all_messages()) after the call.
+    Custom endpoints use the text+parse path, except that with toolsets
+    attached and native_tools="auto" they first probe the structured+tools
+    path once per model (see llm.TOOLS_UNSUPPORTED): compatibility failures
+    degrade to text within the same call and are remembered; transient
+    failures degrade this call only. native_tools="on" never degrades.
+    When usage_sink is given, reported (input, output) tokens are appended.
+    When history_sink is given, it is replaced in place with the full
+    conversation (all_messages()) after a successful call.
     """
     if not model:
         return None
     from pydantic_ai import RunCancelled
 
-    from ..llm import (ModelConfigError, build_agent, cancellation_bridge,
-                      is_custom, run_custom_text, usage_tuple)
+    from ..llm import (TOOLS_UNSUPPORTED, ModelConfigError, _is_compat_failure,
+                      build_agent, cancellation_bridge, is_custom,
+                      run_custom_text, usage_tuple)
+    from ..observability import log
 
     try:
         with cancellation_bridge(cancel_event) as token:
+
+            def _structured_call():
+                agent = build_agent(output_type, system, model, session_id=session_id,
+                                    toolsets=toolsets,
+                                    deps_type=type(deps) if deps is not None else None)
+                result = agent.run_sync(prompt, message_history=message_history or None,
+                                        deps=deps, cancellation_token=token)
+                if history_sink is not None and hasattr(result, "all_messages"):
+                    history_sink[:] = result.all_messages()
+                if usage_sink is not None:
+                    u = usage_tuple(result)
+                    if u is not None:
+                        usage_sink.append(u)
+                return result.output
+
             if is_custom(model):
+                probe = (bool(toolsets) and native_tools != "off"
+                         and model not in TOOLS_UNSUPPORTED)
+                if probe:
+                    try:
+                        return _structured_call()
+                    except (ModelConfigError, RunCancelled):
+                        raise
+                    except Exception as exc:
+                        if native_tools == "on":
+                            raise
+                        if _is_compat_failure(exc):
+                            TOOLS_UNSUPPORTED.add(model)
+                            log.warning(
+                                "custom model %s rejected native tool calls (%s); "
+                                "degrading to text path for this process", model, exc)
+                        # auto: fall through to the text path for this call
                 return run_custom_text(output_type, system, prompt, model, session_id,
                                        usage_sink=usage_sink,
                                        message_history=message_history,
                                        history_sink=history_sink,
                                        cancellation_token=token)
-            agent = build_agent(output_type, system, model, session_id=session_id,
-                                toolsets=toolsets,
-                                deps_type=type(deps) if deps is not None else None)
-            result = agent.run_sync(prompt, message_history=message_history or None,
-                                    deps=deps, cancellation_token=token)
-            if history_sink is not None and hasattr(result, "all_messages"):
-                history_sink[:] = result.all_messages()
-            if usage_sink is not None:
-                u = usage_tuple(result)
-                if u is not None:
-                    usage_sink.append(u)
-            return result.output
+            return _structured_call()
     except (ModelConfigError, RunCancelled):
         raise
     except Exception:
+        if native_tools == "on" and is_custom(model):
+            raise  # forced native tools: fail loudly instead of degrading
         return None
 
 
@@ -143,20 +172,22 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
         deps = getattr(ctx, "ws", None)
     history = getattr(ctx, "message_history", None) or []
     cancel_event = getattr(ctx, "cancel", None)
+    native_mode = getattr(agent_def, "native_tools", "auto") or "auto"
     if not wanted:
         return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
                           usage_sink=getattr(ctx, 'token_usage', None),
                           toolsets=read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
-                          cancel_event=cancel_event)
+                          cancel_event=cancel_event, native_tools=native_mode)
     from ..llm import is_custom
 
     if is_custom(model):
         _warn(ctx, "mcp tools need native tool calls, unsupported on custom endpoints; continuing without them")
         return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
                           usage_sink=getattr(ctx, 'token_usage', None),
+                          toolsets=read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
-                          cancel_event=cancel_event)
+                          cancel_event=cancel_event, native_tools=native_mode)
     available: dict[str, MCPServerDef] = getattr(ctx, "mcp_servers", None) or {}
     missing = [n for n in wanted if n not in available]
     if missing:
@@ -178,4 +209,4 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                           usage_sink=getattr(ctx, 'token_usage', None),
                           toolsets=read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
-                          cancel_event=cancel_event)
+                          cancel_event=cancel_event, native_tools=native_mode)

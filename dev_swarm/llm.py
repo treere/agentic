@@ -29,8 +29,23 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from .dotenv import env_get
+from .observability import log
 
 CUSTOM_PREFIXES = ("custom:", "openai-compat:")
+
+
+# Custom models whose gateway rejected native tool calls (compat-class
+# failures only): later calls go straight to the text path. Per-process.
+TOOLS_UNSUPPORTED: set[str] = set()
+
+
+def _is_compat_failure(exc: BaseException) -> bool:
+    """True when a tool-enabled call failed because the gateway lacks tool support."""
+    from pydantic_ai import ModelFeatureUnsupportedError, ModelHTTPError
+
+    if isinstance(exc, ModelFeatureUnsupportedError):
+        return True
+    return isinstance(exc, ModelHTTPError) and 400 <= exc.status_code < 500
 
 
 class ModelConfigError(ValueError):

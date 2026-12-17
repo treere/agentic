@@ -1,0 +1,109 @@
+"""Custom-endpoint native-tool probe: degrade, remember, never degrade on cancel."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from pydantic import BaseModel
+from pydantic_ai import ModelHTTPError, RunCancelled
+
+import dev_swarm.llm as llm_mod
+from dev_swarm.agents.base import try_llm
+
+
+class _R(BaseModel):
+    answer: str
+
+
+class _FakeTextAgent:
+    """Text path agent: build_agent(str, ...) returns JSON text output."""
+
+    def __init__(self, record: dict):
+        self.record = record
+
+    def run_sync(self, prompt, **kwargs):
+        self.record["text_calls"] = self.record.get("text_calls", 0) + 1
+        return SimpleNamespace(output='{"answer": "OK"}',
+                               all_messages=lambda: ["hist-msg"])
+
+
+class _FakeStructuredAgent:
+    def __init__(self, record: dict, exc: BaseException | None):
+        self.record = record
+        self.exc = exc
+
+    def run_sync(self, prompt, **kwargs):
+        self.record["structured_calls"] = self.record.get("structured_calls", 0) + 1
+        if self.exc is not None:
+            raise self.exc
+        return SimpleNamespace(output=_R(answer="OK"), all_messages=lambda: ["hist-msg"])
+
+
+def _install(monkeypatch: pytest.MonkeyPatch, record: dict, exc: BaseException | None):
+    def fake_build_agent(output_type, system, model, **kwargs):
+        if output_type is str:
+            return _FakeTextAgent(record)
+        return _FakeStructuredAgent(record, exc)
+
+    monkeypatch.setattr(llm_mod, "build_agent", fake_build_agent)
+    return record
+
+
+@pytest.fixture(autouse=True)
+def _clean_unsupported():
+    llm_mod.TOOLS_UNSUPPORTED.clear()
+    yield
+    llm_mod.TOOLS_UNSUPPORTED.clear()
+
+
+def test_compat_failure_degrades_and_is_remembered(monkeypatch: pytest.MonkeyPatch):
+    record = _install(monkeypatch, {}, ModelHTTPError(400, "custom:probe-a", "bad tool def"))
+    out = try_llm(_R, "sys", "hi", "custom:probe-a", toolsets=[object()])
+    assert out == _R(answer="OK")  # completed via text path
+    assert "custom:probe-a" in llm_mod.TOOLS_UNSUPPORTED
+    # second call: no re-probe, straight to text
+    out2 = try_llm(_R, "sys", "hi", "custom:probe-a", toolsets=[object()])
+    assert out2 == _R(answer="OK")
+    assert record["structured_calls"] == 1
+    assert record["text_calls"] == 2
+
+
+def test_transient_failure_degrades_but_not_remembered(monkeypatch: pytest.MonkeyPatch):
+    record = _install(monkeypatch, {}, ConnectionError("gateway blip"))
+    out = try_llm(_R, "sys", "hi", "custom:probe-b", toolsets=[object()])
+    assert out == _R(answer="OK")
+    assert "custom:probe-b" not in llm_mod.TOOLS_UNSUPPORTED
+    try_llm(_R, "sys", "hi", "custom:probe-b", toolsets=[object()])
+    assert record["structured_calls"] == 2  # probes again next call
+
+
+def test_cancel_never_degrades(monkeypatch: pytest.MonkeyPatch):
+    record = _install(monkeypatch, {}, RunCancelled("cancelled"))
+    with pytest.raises(RunCancelled):
+        try_llm(_R, "sys", "hi", "custom:probe-c", toolsets=[object()])
+    assert record.get("text_calls", 0) == 0
+    assert "custom:probe-c" not in llm_mod.TOOLS_UNSUPPORTED
+
+
+def test_off_never_probes(monkeypatch: pytest.MonkeyPatch):
+    record = _install(monkeypatch, {}, ModelHTTPError(400, "custom:probe-d", "bad"))
+    out = try_llm(_R, "sys", "hi", "custom:probe-d", toolsets=[object()], native_tools="off")
+    assert out == _R(answer="OK")
+    assert record.get("structured_calls", 0) == 0
+
+
+def test_on_propagates_failure(monkeypatch: pytest.MonkeyPatch):
+    record = _install(monkeypatch, {}, ModelHTTPError(400, "custom:probe-e", "bad"))
+    with pytest.raises(ModelHTTPError):
+        try_llm(_R, "sys", "hi", "custom:probe-e", toolsets=[object()], native_tools="on")
+    assert record.get("text_calls", 0) == 0
+
+
+def test_probe_success_uses_tools_path(monkeypatch: pytest.MonkeyPatch):
+    record = _install(monkeypatch, {}, None)
+    out = try_llm(_R, "sys", "hi", "custom:probe-f", toolsets=[object()])
+    assert out == _R(answer="OK")
+    assert record["structured_calls"] == 1
+    assert record.get("text_calls", 0) == 0
+    assert "custom:probe-f" not in llm_mod.TOOLS_UNSUPPORTED
