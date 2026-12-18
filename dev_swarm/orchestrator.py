@@ -290,10 +290,13 @@ def _run_agent_step(
                  f"{report.command}\nexit={report.exit_code}\n{report.error}\n{report.output_tail}")
         return StepOutcome(ok=False, feedback=fb, fail_prefix=prefix)
     if role == "reviewer":
-        if run_ctx.plan is None or run_ctx.change is None or run_ctx.report is None:
-            _attempt(run_ctx, step_name, role, False, "nothing to review yet (need plan, change, and test report)")
-            return StepOutcome(ok=False, feedback="nothing to review yet (need plan, change, and test report)",
+        if run_ctx.plan is None or run_ctx.report is None:
+            _attempt(run_ctx, step_name, role, False, "nothing to review yet (need plan and test report)")
+            return StepOutcome(ok=False, feedback="nothing to review yet (need plan and test report)",
                                fail_prefix=prefix)
+        if run_ctx.change is None:
+            # Review-only pipeline: no coder ran; derive the change from git.
+            run_ctx.change = reviewer.synthesize_change(ctx.ws)
         try:
             verdict = roles.review(ctx, run_ctx.plan, run_ctx.change, run_ctx.report)
         except UsageLimitExceeded:

@@ -18,6 +18,38 @@ class _ReviewLLM(BaseModel):
     comments: str = ""
 
 
+def synthesize_change(ws) -> CodeChange:
+    """Derive the change under review from git state (review-only pipelines).
+
+    Union of working-tree status paths and the current branch's diff
+    against its merge-base with main/master. Tolerant of detached HEAD
+    and repositories where branch diff is unavailable.
+    """
+    files: list[str] = []
+
+    def _add(path: str) -> None:
+        path = path.strip().strip('"')
+        if path and path not in files:
+            files.append(path)
+
+    try:
+        for line in tools_git.status(ws).splitlines():
+            path = line[3:].strip() if len(line) > 3 else line.strip()
+            if " -> " in path:  # rename entries: take the new path
+                path = path.split(" -> ")[-1]
+            _add(path)
+    except Exception:
+        pass
+    try:
+        branch = tools_git.current_branch(ws)
+        if branch and branch != "HEAD":
+            for entry in tools_git.branch_diff(ws, branch).get("files", []):
+                _add(str(entry.get("path") or ""))
+    except Exception:
+        pass
+    return CodeChange(summary="review-only (workspace diff)", changed_files=files)
+
+
 def review(
     ctx: AgentContext, plan: Plan, change: CodeChange, report: TestReport
 ) -> ReviewVerdict:
@@ -80,6 +112,15 @@ def review(
             patch = tools_git.working_tree_diff(ctx.ws, cap=16000)
         except Exception:
             patch = diff
+        if not patch.strip():
+            # Committed-branch review: working tree is clean, diff vs HEAD is
+            # empty — fall back to the branch diff against its base.
+            try:
+                branch = tools_git.current_branch(ctx.ws)
+                if branch and branch != "HEAD":
+                    patch = tools_git.branch_diff(ctx.ws, branch, cap=16000).get("diff", "")
+            except Exception:
+                pass
         # `git diff HEAD` cannot see untracked files; show their contents
         # (bounded) or the reviewer approves new code blind.
         try:
