@@ -100,6 +100,13 @@ class Executor:
             if request is not None:
                 self.store.save_request(run_id, {**request, "pipeline_source": source})
             waiter = lambda rid, step: self._wait_approval(rid, step, bool(config_eff.skip_approvals))
+            try:
+                recalled = self.store.search_memory(key, task, limit=5)
+            except Exception:
+                recalled = []
+            if recalled:
+                event(run_id, "memory_recalled", count=len(recalled),
+                      entry_ids=[e["id"] for e in recalled])
             fut = self._pool.submit(self._run, run_id, task, key, config_eff, roles,
                                         pipe, token, source, env_snapshot, memory_digest,
                                         lock_key, waiter)

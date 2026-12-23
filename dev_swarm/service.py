@@ -99,7 +99,7 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         @app.middleware("http")
         async def _require_token(request: Request, call_next):
             path = request.url.path
-            if path.startswith("/runs") or path == "/projects":
+            if path.startswith("/runs") or path.startswith("/projects"):
                 supplied = (request.headers.get("x-devswarm-token")
                             or request.query_params.get("token") or "")
                 if not hmac.compare_digest(supplied, token):
@@ -175,6 +175,25 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
     @app.get("/projects")
     def list_projects() -> list[dict[str, Any]]:
         return _projects_summary(app, store, roots)
+
+    def _find_project(project_id: str) -> dict[str, Any]:
+        for proj in _projects_summary(app, store, roots):
+            if proj["id"] == project_id:
+                return proj
+        raise HTTPException(404, f"unknown project id: {project_id}")
+
+    @app.get("/projects/{project_id}/memory")
+    def project_memory(project_id: str) -> dict[str, Any]:
+        proj = _find_project(project_id)
+        return {"project_id": project_id,
+                "entries": store.list_memory(proj["path"], limit=200)}
+
+    @app.delete("/projects/{project_id}/memory/{entry_id}")
+    def delete_memory(project_id: str, entry_id: int) -> dict[str, Any]:
+        proj = _find_project(project_id)
+        if not store.delete_memory(entry_id, proj["path"]):
+            raise HTTPException(404, f"unknown memory entry: {entry_id}")
+        return {"deleted": entry_id}
 
     @app.get("/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:

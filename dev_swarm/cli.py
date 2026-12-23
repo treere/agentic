@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .api import load_run, run_task
 from .cli_history import (_cmd_cleanup_branches, _cmd_export, _cmd_history,
-                        _cmd_prune, _cmd_stats)
+                        _cmd_memory, _cmd_prune, _cmd_stats)
 from .models import RunConfig
 
 
@@ -147,6 +147,12 @@ def build_parser() -> argparse.ArgumentParser:
     w = sub.add_parser("watch", help="Stream a service run's events until it finishes.")
     w.add_argument("run_id")
     w.add_argument("--server", default="http://127.0.0.1:8765")
+
+    mem = sub.add_parser("memory", help="List or prune project memory entries for a workspace.")
+    mem.add_argument("--dir", default=".", help="Workspace directory (default: current directory).")
+    mem.add_argument("--db", default=".dev_swarm.db")
+    mem.add_argument("--forget", type=int, default=None, help="Delete one memory entry by id.")
+    mem.add_argument("--clear-all", action="store_true", help="Delete all memory entries for the workspace.")
 
     h = sub.add_parser("history", help="Browse recorded runs (service store).")
     h.add_argument("run_id", nargs="?", default=None, help="Show one run's timeline.")
@@ -351,6 +357,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "history":
         return _cmd_history(args)
+    if args.cmd == "memory":
+        return _cmd_memory(args)
     if args.cmd == "export":
         return _cmd_export(args)
     if args.cmd == "stats":

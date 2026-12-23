@@ -308,7 +308,25 @@ class RunStore:
                 "VALUES(?,?,?,?,?)",
                 (workspace_dir, content, json.dumps(list(tags or [])), source_run, _now()),
             )
+            # Retention cap: keep newest 200 entries per workspace.
+            conn.execute(
+                "DELETE FROM memory_entries WHERE workspace_dir = ? AND id NOT IN "
+                "(SELECT id FROM memory_entries WHERE workspace_dir = ? ORDER BY id DESC LIMIT 200)",
+                (workspace_dir, workspace_dir))
             return int(cur.lastrowid or 0)
+
+    def delete_memory(self, entry_id: int, workspace_dir: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM memory_entries WHERE id = ? AND workspace_dir = ?",
+                (entry_id, workspace_dir))
+            return bool(cur.rowcount)
+
+    def clear_memory(self, workspace_dir: str) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM memory_entries WHERE workspace_dir = ?", (workspace_dir,))
+            return int(cur.rowcount or 0)
 
     def list_memory(self, workspace_dir: str, limit: int = 50) -> list[dict[str, Any]]:
         with self._connect() as conn:

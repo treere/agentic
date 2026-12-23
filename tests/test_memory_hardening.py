@@ -70,7 +70,9 @@ def test_remember_tool_records_via_writer(tmp_path: Path):
     ctx = SimpleNamespace(deps=Workspace(str(_repo(tmp_path))))
     assert remember(ctx, "  use pytest -x for parser  ", "parser, fast") == "remembered (entry 7)"
     assert captured == {"content": "use pytest -x for parser", "tags": ["parser", "fast"]}
-    with pytest.raises(ValueError, match="must not be empty"):
+    from pydantic_ai import ModelRetry
+
+    with pytest.raises(ModelRetry, match="must not be empty"):
         remember(ctx, "   ")
 
 
@@ -170,3 +172,88 @@ def test_mcp_memory_list_isolation(tmp_path: Path):
         assert [e["content"] for e in entries] == ["note for this repo"]
     finally:
         plane.executor.shutdown()
+
+
+def test_memory_cap_prunes_oldest(tmp_path: Path):
+    store = RunStore(tmp_path / "cap.db")
+    ws = "/tmp/cap-proj"
+    for i in range(205):
+        store.add_memory(ws, f"entry {i}")
+    entries = store.list_memory(ws, limit=300)
+    assert len(entries) == 200
+    assert entries[0]["content"] == "entry 204"
+    assert all(e["content"] != "entry 0" for e in entries)
+
+
+def test_memory_delete_and_clear_scoped(tmp_path: Path):
+    store = RunStore(tmp_path / "del.db")
+    a = store.add_memory("/tmp/ws-a", "a-note")
+    b = store.add_memory("/tmp/ws-b", "b-note")
+    assert store.delete_memory(a, "/tmp/ws-b") is False  # wrong workspace
+    assert store.delete_memory(a, "/tmp/ws-a") is True
+    assert store.clear_memory("/tmp/ws-b") == 1
+    assert store.list_memory("/tmp/ws-b") == []
+
+
+def test_service_memory_endpoints_and_auth(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from dev_swarm.service import create_app
+
+    repo = _repo(tmp_path, name="svc-mem")
+    store = RunStore(tmp_path / "svc.db")
+    entry_id = store.add_memory(str(repo.resolve()), "remember the parser gotcha", ["parser"], "seedrun")
+    app = create_app(tmp_path / "svc.db", allowed_roots=[str(tmp_path)], auth_token="sekrit")
+    client = TestClient(app, raise_server_exceptions=False)
+    try:
+        assert client.get("/projects/whatever/memory").status_code == 401  # token gate covers /projects/*
+        projects = client.get("/projects", headers={"X-DevSwarm-Token": "sekrit"}).json()
+        mine = [p for p in projects if p["path"] == str(repo.resolve())]
+        assert mine
+        pid = mine[0]["id"]
+        data = client.get(f"/projects/{pid}/memory", headers={"X-DevSwarm-Token": "sekrit"}).json()
+        assert [e["content"] for e in data["entries"]] == ["remember the parser gotcha"]
+        assert client.delete(
+            f"/projects/{pid}/memory/{entry_id}").status_code == 401
+        assert client.delete(f"/projects/{pid}/memory/{entry_id}",
+                             headers={"X-DevSwarm-Token": "sekrit"}).status_code == 200
+        assert client.delete(f"/projects/{pid}/memory/{entry_id}",
+                             headers={"X-DevSwarm-Token": "sekrit"}).status_code == 404
+        assert client.get("/projects/nope99/memory",
+                          headers={"X-DevSwarm-Token": "sekrit"}).status_code == 404
+    finally:
+        app.state.executor.shutdown()
+
+
+def test_cli_memory_list_and_forget(tmp_path: Path, capsys):
+    from dev_swarm.cli import main as cli_main
+
+    repo = _repo(tmp_path, name="cli-mem")
+    db = tmp_path / "cli.db"
+    store = RunStore(db)
+    eid = store.add_memory(str(repo.resolve()), "cli visible memory note", ["x"], "r1")
+
+    assert cli_main(["memory", "--dir", str(repo), "--db", str(db)]) == 0
+    assert "cli visible memory note" in capsys.readouterr().out
+    assert cli_main(["memory", "--dir", str(repo), "--db", str(db), "--forget", str(eid)]) == 0
+    assert store.list_memory(str(repo.resolve())) == []
+
+
+def test_memory_recalled_event_on_submit(tmp_path: Path):
+    from dev_swarm.config import load_pipeline
+    from dev_swarm.executor import Executor
+    from dev_swarm.observability import attach_event_store
+
+    repo = _repo(tmp_path, name="recall")
+    store = RunStore(tmp_path / "recall.db")
+    attach_event_store(store)
+    ws = str(repo.resolve())
+    store.add_memory(ws, "parser must handle CRLF endings", ["parser"], "oldrun")
+    ex = Executor(store, pipeline=load_pipeline(None))
+    try:
+        run_id = ex.submit("fix the parser CRLF bug", str(repo))
+        kinds = [e["kind"] for e in store.all_events(run_id)]
+        # event is emitted synchronously at submit time, before the run ends
+        assert "memory_recalled" in kinds
+    finally:
+        ex.shutdown()

@@ -134,6 +134,13 @@ class ControlPlane:
         path = self._resolve_project_path(project_id, workspace)
         return self.store.list_memory(path, limit=max(1, min(limit, 500)))
 
+    def memory_delete(self, entry_id: int, project_id: str | None = None,
+                      workspace: str | None = None) -> dict[str, Any]:
+        path = self._resolve_project_path(project_id, workspace)
+        if not self.store.delete_memory(entry_id, path):
+            raise ValueError(f"unknown memory entry: {entry_id}")
+        return {"deleted": entry_id}
+
     def run_approve(self, run_id: str, decision: str) -> dict[str, Any]:
         if decision not in ("approve", "reject"):
             raise ValueError(f"decision must be 'approve' or 'reject', got {decision!r}")
@@ -270,6 +277,12 @@ def create_mcp_server(store_path: str | Path = ".dev_swarm.db",
                     limit: int = 100) -> list[dict[str, Any]]:
         """List a project's memory entries, newest first (bounded)."""
         return plane.memory_list(project_id=project_id, workspace=workspace, limit=limit)
+
+    @tool()
+    def memory_delete(entry_id: int, project_id: str | None = None,
+                      workspace: str | None = None) -> dict[str, Any]:
+        """Delete one project-memory entry by id (workspace-scoped)."""
+        return plane.memory_delete(entry_id, project_id=project_id, workspace=workspace)
 
     @tool()
     def run_approve(run_id: str, decision: str) -> dict[str, Any]:

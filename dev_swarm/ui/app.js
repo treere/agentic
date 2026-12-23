@@ -204,6 +204,24 @@ async function showProjects() {
   body.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); copyText(b.dataset.copy, b); }));
 }
 
+async function loadMemory(projectId) {
+  const body = $("#memoryBody");
+  if (!body) return;
+  try {
+    const data = await api(`/projects/${projectId}/memory`);
+    const entries = data.entries || [];
+    if (!entries.length) { body.innerHTML = `<p class="muted">No memory entries yet — agents record durable facts here with the remember tool.</p>`; return; }
+    body.innerHTML = entries.map((e) => `<div class="row"><span class="mono muted">#${e.id}</span> ${esc(e.content)}
+      ${(e.tags || []).map((tg) => `<span class="pill">${esc(tg)}</span>`).join(" ")}
+      <span class="muted">${timeago(e.created_at)}</span>
+      <button class="ghost" data-memdel="${e.id}">Delete</button></div>`).join("");
+    body.querySelectorAll("[data-memdel]").forEach((b) => (b.onclick = async () => {
+      try { await api(`/projects/${projectId}/memory/${b.dataset.memdel}`, { method: "DELETE" }); loadMemory(projectId); }
+      catch (ex) { toast(ex.message, true); }
+    }));
+  } catch (e) { body.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+}
+
 async function showProject(id) {
   state.runId = null;
   const view = $("#view");
@@ -230,10 +248,12 @@ async function showProject(id) {
       </dl>
       <div class="actions"><button id="newTaskBtn" class="primary">New task</button></div>
     </div>
+    <div class="card"><h2>Memory</h2><div id="memoryBody"><p class="muted">Loading…</p></div></div>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Search task or id…" value="${esc(state.q)}">
       ${["ALL", "RUNNING", "DONE", "FAILED", "CANCELLED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}
     </div><div id="runsBody"><p class="muted">Loading…</p></div>`;
+  loadMemory(id);
   $("#copyProjPath").onclick = (e) => copyText(proj.path, e.target);
   $("#newTaskBtn").onclick = () => openSubmit(proj);
   $("#q").oninput = (e) => { state.q = e.target.value; paintRuns(); };

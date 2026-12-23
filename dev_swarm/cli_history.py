@@ -260,3 +260,27 @@ def _cmd_cleanup_branches(args) -> int:
             print(f"failed {b}: {exc}", file=sys.stderr)
             return 1
     return 0
+
+
+def _cmd_memory(args) -> int:
+    store = _store_for(args.db)
+    ws = str(Path(args.dir).expanduser().resolve())
+    if args.forget is not None:
+        if store.delete_memory(args.forget, ws):
+            print(f"deleted memory entry {args.forget}")
+            return 0
+        print(f"unknown memory entry {args.forget} for {ws}", file=sys.stderr)
+        return 1
+    if args.clear_all:
+        n = store.clear_memory(ws)
+        print(f"cleared {n} memory entries for {ws}")
+        return 0
+    entries = store.list_memory(ws, limit=200)
+    if not entries:
+        print(f"no memory entries for {ws}")
+        return 0
+    for e in entries:
+        tags = f" [{', '.join(e['tags'])}]" if e.get("tags") else ""
+        print(f"#{e['id']} {e['created_at'][:16].replace('T', ' ')}{tags} (run {e.get('source_run') or '-'})")
+        print(f"  {e['content']}")
+    return 0
