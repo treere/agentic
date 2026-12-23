@@ -36,6 +36,7 @@ class ApprovalEvent(BaseModel):
     step: str
     auto: bool | None = None
     timeout: bool | None = None
+    reason: str | None = None
 
 
 class RetryEvent(BaseModel):

@@ -137,6 +137,7 @@ class Executor:
             skip_approvals=stored.get("skip_approvals", False),
             task_kind=stored.get("task_kind", "auto"),
             pipeline_name=stored.get("pipeline_name", ""),
+            stall_gate_after=stored.get("stall_gate_after", 0),
             base_branch=stored.get("base_branch", ""),
             model=stored.get("model"),
         )

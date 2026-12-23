@@ -38,6 +38,7 @@ class SubmitRequest(BaseModel):
     skip_approvals: bool = False
     task_kind: str = Field(default="auto", pattern="^(auto|bugfix|feature|refactor|docs|chore)$")
     pipeline_name: str = Field(default="", pattern=r"^([A-Za-z0-9_-]*)$")
+    stall_gate_after: int = Field(default=0, ge=0, le=10)
     base_branch: str = ""
     model: str | None = None
 
@@ -123,6 +124,7 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
             skip_approvals=req.skip_approvals,
             task_kind=req.task_kind,
             pipeline_name=req.pipeline_name,
+            stall_gate_after=req.stall_gate_after,
             base_branch=req.base_branch,
             model=req.model,
         )

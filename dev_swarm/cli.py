@@ -91,6 +91,8 @@ def build_parser() -> argparse.ArgumentParser:
                    default="auto", help="Force task classification for when-routing (default: auto).")
     r.add_argument("--pipeline", dest="pipeline_name", default="",
                    help="Named pipeline file in the workspace (.devswarm/pipelines/<name>.toml).")
+    r.add_argument("--stall-gate-after", type=int, default=0,
+                   help="Escalate to an approval gate after N identical step failures (0 = fail fast).")
     r.add_argument("--base-branch", default="", help="Start from this branch (default: project config or current HEAD).")
     r.add_argument("--model", default=None, help="pydantic-ai model string (unset = heuristic fallback).")
     r.add_argument("--store-dir", default=".dev_swarm_runs")
@@ -133,6 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--task-kind", choices=["auto", "bugfix", "feature", "refactor", "docs", "chore"],
                    default="auto")
     b.add_argument("--pipeline", dest="pipeline_name", default="")
+    b.add_argument("--stall-gate-after", type=int, default=0)
     b.add_argument("--base-branch", default="")
     b.add_argument("--model", default=None)
 
@@ -307,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
             "skip_approvals": args.skip_approvals,
             "task_kind": args.task_kind,
             "pipeline_name": args.pipeline_name,
+            "stall_gate_after": args.stall_gate_after,
             "base_branch": args.base_branch,
             "model": args.model,
         }).encode()
@@ -402,6 +406,7 @@ def main(argv: list[str] | None = None) -> int:
             skip_approvals=args.skip_approvals,
             task_kind=args.task_kind,
             pipeline_name=args.pipeline_name,
+            stall_gate_after=args.stall_gate_after,
             base_branch=args.base_branch,
             model=args.model,
             store_dir=args.store_dir,

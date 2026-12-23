@@ -99,6 +99,7 @@ class _RunContext:
     kind: str = "feature"  # classified task kind driving `when` routing
     histories: dict[str, list] = field(default_factory=dict)  # per-agent message histories
     failure_fingerprints: dict[str, str] = field(default_factory=dict)  # step -> last failure fingerprint
+    failure_counts: dict[str, int] = field(default_factory=dict)  # step -> identical-failure streak
     risk: str = "unknown"  # assessed by reviewer; "unknown" until then
 
 
@@ -656,6 +657,7 @@ def run_pipeline(
                     run_ctx.tokens_total += _ti + _to
                 if outcome.ok:
                     run_ctx.failure_fingerprints.pop(step.name, None)
+                    run_ctx.failure_counts.pop(step.name, None)
                     run_ctx.feedback = ""
                     for w in ctx.runtime_warnings:
                         if w not in result.warnings:
@@ -671,13 +673,36 @@ def run_pipeline(
                     return _fail(result, history, outcome.feedback, ws=exec_ws)
                 _fingerprint = re.sub(r"\d+(?:\.\d+)?s\b", "<t>",
                                       re.sub(r"\s+", " ", (outcome.feedback or "").lower())).strip()[:500]
-                if run_ctx.failure_fingerprints.get(step.name) == _fingerprint:
-                    _emit_step_event(result.run_id, step, outcome, ctx, _t0, role, _step_tokens)
-                    return _fail(result, history,
-                                 f"no progress: identical failure repeated at step {step.name!r}: "
-                                 f"{(outcome.feedback or '')[:200]}",
-                                 ws=exec_ws)
+                _prev_fp = run_ctx.failure_fingerprints.get(step.name)
+                _count = (run_ctx.failure_counts.get(step.name, 0) + 1
+                          if _prev_fp == _fingerprint else 1)
                 run_ctx.failure_fingerprints[step.name] = _fingerprint
+                run_ctx.failure_counts[step.name] = _count
+                _threshold = getattr(config, "stall_gate_after", 0) or 0
+                if _count >= 2 and (_threshold == 0 or _count >= _threshold):
+                    if _threshold and approval_waiter is not None:
+                        event(result.run_id, "approval_requested",
+                              **ApprovalEvent(step=step.name, reason="stall").model_dump(exclude_none=True))
+                        _decision = approval_waiter(result.run_id, step)
+                        if cancel is not None and cancel.is_set():
+                            return _cancelled(result, history, ws=exec_ws)
+                        if _decision in ("approve", "auto_approve"):
+                            run_ctx.failure_fingerprints.pop(step.name, None)
+                            run_ctx.failure_counts.pop(step.name, None)
+                            # fall through to normal retry routing below
+                        else:
+                            _emit_step_event(result.run_id, step, outcome, ctx, _t0, role, _step_tokens)
+                            return _fail(result, history,
+                                         f"no progress: identical failure repeated at step {step.name!r}: "
+                                         f"{(outcome.feedback or '')[:200]}",
+                                         ws=exec_ws)
+                    else:
+                        # threshold 0 (default) or no waiter to escalate to: fail fast
+                        _emit_step_event(result.run_id, step, outcome, ctx, _t0, role, _step_tokens)
+                        return _fail(result, history,
+                                     f"no progress: identical failure repeated at step {step.name!r}: "
+                                     f"{(outcome.feedback or '')[:200]}",
+                                     ws=exec_ws)
                 # failure: route or abort
                 run_ctx.feedback = outcome.feedback
                 for w in ctx.runtime_warnings:
