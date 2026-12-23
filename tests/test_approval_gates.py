@@ -208,7 +208,7 @@ def test_service_gate_pause_and_approve(tmp_path: Path):
 
         def done():
             row = store.get_run(run_id)
-            return row if row and row["outcome"] != "RUNNING" else None
+            return row if row and row["outcome"] not in ("RUNNING", "QUEUED") else None
 
         row = _wait_for(done)
         assert row["outcome"] == "DONE"
@@ -241,7 +241,7 @@ def test_service_reject_fails_run(tmp_path: Path):
 
         def terminal():
             row = store.get_run(run_id)
-            return row if row and row["outcome"] != "RUNNING" else None
+            return row if row and row["outcome"] not in ("RUNNING", "QUEUED") else None
 
         row = _wait_for(terminal)
         assert row["outcome"] == "FAILED"
@@ -268,7 +268,7 @@ def test_service_skip_approvals_auto_approves(tmp_path: Path):
 
         def done():
             row = store.get_run(run_id)
-            return row if row and row["outcome"] != "RUNNING" else None
+            return row if row and row["outcome"] not in ("RUNNING", "QUEUED") else None
 
         row = _wait_for(done)
         assert row["outcome"] == "DONE"
@@ -301,7 +301,7 @@ def test_mcp_run_approve_releases_gate(tmp_path: Path):
 
         def done():
             row = store.get_run(run_id)
-            return row if row and row["outcome"] != "RUNNING" else None
+            return row if row and row["outcome"] not in ("RUNNING", "QUEUED") else None
 
         assert _wait_for(done)["outcome"] == "DONE"
     finally:

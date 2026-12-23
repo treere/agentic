@@ -241,6 +241,6 @@ def test_runs_feed_streams_snapshot_and_updates(git_repo: Path, tmp_path: Path):
     # let the background run finish so threads don't leak into other tests
     deadline = _time.time() + 60
     while _time.time() < deadline:
-        if client.get(f"/runs/{rid}").json()["outcome"] != "RUNNING":
+        if client.get(f"/runs/{rid}").json()["outcome"] not in ("RUNNING", "QUEUED"):
             break
         _time.sleep(0.5)

@@ -107,7 +107,7 @@ def test_per_submit_isolation_across_projects(tmp_path: Path):
         deadline = time.time() + 60
         while time.time() < deadline:
             rec = client.get(f"/runs/{rid}").json()
-            if rec["outcome"] != "RUNNING":
+            if rec["outcome"] not in ("RUNNING", "QUEUED"):
                 return rec
             time.sleep(0.3)
         raise AssertionError(f"run {rid} still RUNNING")
@@ -153,7 +153,7 @@ def test_pipeline_source_visible_via_api(git_repo: Path, tmp_path: Path):
     deadline = time.time() + 60
     while time.time() < deadline:
         rec = client.get(f"/runs/{run_id}").json()
-        if rec["outcome"] != "RUNNING":
+        if rec["outcome"] not in ("RUNNING", "QUEUED"):
             break
         time.sleep(0.3)
     assert rec["outcome"] == "DONE", rec

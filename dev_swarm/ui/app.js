@@ -108,7 +108,8 @@ addEventListener("hashchange", route);
 async function showRuns() {
   state.runId = null;
   const view = $("#view");
-  view.innerHTML = `<div class="toolbar">
+  view.innerHTML = `    <div class="card" id="queueCard" hidden><h2>Queue</h2><div id="queueBody"></div></div>
+    <div class="toolbar">
       <input id="q" type="search" placeholder="Search task or id…" value="${esc(state.q)}">
       ${["ALL", "RUNNING", "DONE", "FAILED", "CANCELLED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}
     </div><div id="runsBody"><p class="muted">Loading…</p></div>`;
@@ -140,6 +141,39 @@ function startRunsFeed(workspacePath) {
     runsES.onerror = () => { if (runsES && runsES.readyState === 2) fallback(); };
   } catch { fallback(); }
 }
+
+let queueBusy = false;
+async function refreshQueue() {
+  if (queueBusy) return;
+  queueBusy = true;
+  try {
+    const data = await api("/queue");
+    const card = $("#queueCard"), body = $("#queueBody");
+    if (!card || !body) return;
+    const entries = data.queue || [];
+    card.hidden = !entries.length;
+    body.innerHTML = entries.map((e) => `<div class="row"><span class="mono">#${e.position_in_workspace}</span> <span class="mono">${esc(e.run_id)}</span> ${esc(e.task || "")} <span class="muted">${esc((e.workspace || "").split("/").pop())} · ${timeago(e.enqueued_at)}</span> <button data-qpromote="${e.run_id}">Promote</button> <button data-qedit="${e.run_id}">Edit</button> <button class="danger" data-qcancel="${e.run_id}">Cancel</button></div>`).join("");
+    body.querySelectorAll("[data-qcancel]").forEach((b) => (b.onclick = async () => {
+      try { await api(`/runs/${b.dataset.qcancel}`, { method: "DELETE" }); toast("cancelled queued run"); refreshQueue(); }
+      catch (ex) { toast(ex.message, true); }
+    }));
+    body.querySelectorAll("[data-qpromote]").forEach((b) => (b.onclick = async () => {
+      try { await api(`/runs/${b.dataset.qpromote}/promote`, { method: "POST" }); toast("promoted"); refreshQueue(); }
+      catch (ex) { toast(ex.message, true); }
+    }));
+    body.querySelectorAll("[data-qedit]").forEach((b) => (b.onclick = () => editQueued(b.dataset.qedit)));
+  } catch { /* queue panel is best-effort */ }
+  finally { queueBusy = false; }
+}
+async function editQueued(runId) {
+  try {
+    const rec = await api(`/runs/${runId}`);
+    let proj = null;
+    try { const ps = await fetchProjects(true); proj = ps.find((p) => p.path === rec.workspace_dir) || null; } catch { }
+    openSubmit(proj, rec);
+  } catch (e) { toast(e.message, true); }
+}
+
 async function renderRuns(workspacePath) {
   try {
     runsCache = await api(workspacePath ? `/runs?workspace=${encodeURIComponent(workspacePath)}` : "/runs");
@@ -153,12 +187,13 @@ function paintRuns() {
     .filter((r) => !q || r.task.toLowerCase().includes(q) || r.run_id.includes(q));
   const body = $("#runsBody");
   if (!body) return;
+  refreshQueue();
   if (!rows.length) { body.innerHTML = state.project ? `<div class="empty">No runs in this project yet — hit <b>New task</b> to start one.</div>` : `<div class="empty">No runs yet — hit <b>New run</b> to start one.</div>`; return; }
   body.innerHTML = `<table class="runs"><thead><tr><th>run</th><th>task</th><th>outcome</th><th>phase</th><th>iters</th><th>age</th><th>took</th></tr></thead><tbody>` +
     rows.map((r) => `<tr data-run="${r.run_id}">
       <td class="mono">${r.run_id} <button class="copy" data-copy="${r.run_id}" title="copy run id">⧉</button></td>
       <td>${esc(r.task.slice(0, 70))}</td>
-      <td><span class="pill ${r.outcome}">${r.outcome}</span></td>
+      <td><span class="pill ${r.outcome}">${r.outcome}${r.outcome === "QUEUED" && r.queue_position ? " #" + r.queue_position : ""}</span></td>
       <td class="mono">${esc(r.phase)}</td><td>${r.iterations}</td>
       <td class="muted" title="${esc(r.created_at || "")}">${timeago(r.created_at)}</td>
       <td class="muted">${duration(r.created_at, r.finished_at)}</td></tr>`).join("") + `</tbody></table>`;
@@ -249,6 +284,7 @@ async function showProject(id) {
       <div class="actions"><button id="newTaskBtn" class="primary">New task</button></div>
     </div>
     <div class="card"><h2>Memory</h2><div id="memoryBody"><p class="muted">Loading…</p></div></div>
+        <div class="card" id="queueCard" hidden><h2>Queue</h2><div id="queueBody"></div></div>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Search task or id…" value="${esc(state.q)}">
       ${["ALL", "RUNNING", "DONE", "FAILED", "CANCELLED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}
@@ -312,6 +348,7 @@ async function showRun(runId, follow) {
         ${r.error ? `<dt>error</dt><dd class="error">${esc(r.error.slice(0, 400))}</dd>` : ""}
       </dl>
       ${stepper(r.phase_history || [], r.outcome)}
+      ${r.outcome === "QUEUED" ? `<div class="card"><b>Queued</b> — position ${r.queue_position ?? "?"} for this workspace <button id="cancelQueuedBtn" class="danger">Cancel</button></div>` : ""}
       ${r.awaiting_approval ? `<div class="card"><b>Approval required</b> before step <span class="mono">${esc(r.awaiting_approval)}</span>
         <button id="approveBtn">Approve</button> <button id="rejectBtn" class="danger">Reject</button></div>` : ""}
       <div class="actions">
@@ -331,6 +368,12 @@ async function showRun(runId, follow) {
     const nid = (await api(`/runs/${runId}/retry`, { method: "POST" })).run_id;
     toast(`resubmitted as ${nid}`);
     location.hash = `#/runs/${nid}`;
+  });
+  const cqb = $("#cancelQueuedBtn");
+  if (cqb) cqb.onclick = () => armOrFire(cqb, async () => {
+    await api(`/runs/${runId}`, { method: "DELETE" });
+    toast("cancelled queued run");
+    showRun(runId);
   });
   const ab = $("#approveBtn");
   if (ab) ab.onclick = () => armOrFire(ab, async () => {
@@ -510,8 +553,9 @@ function showPipelinePick(fromProject) {
   if (pick) pick.hidden = !fromProject;
   if (text) text.hidden = !!fromProject;
 }
-function openSubmit(project) {
+function openSubmit(project, editRun = null) {
   state.submitProject = project || null;
+  state.editingRun = editRun ? editRun.run_id : null;
   $("#submitErr").textContent = "";
   const chip = $("#projectChip"), pick = $("#projectPickWrap"), dir = $("#fDir");
   if (project) {
@@ -529,6 +573,14 @@ function openSubmit(project) {
     dir.disabled = false;
     showPipelinePick(false);
     populateProjectPicker();
+  }
+  if (editRun) {
+    $("#fTask").value = editRun.task || "";
+    if ($("#fIters")) $("#fIters").value = editRun.max_iterations ?? 3;
+    if ($("#fPush")) $("#fPush").checked = !!editRun.allow_push;
+    if ($("#fOpenPr")) $("#fOpenPr").checked = !!editRun.open_pr;
+    if (project) { const sel = $("#fPipeline"); if (sel) sel.value = editRun.pipeline_name || ""; }
+    else if ($("#fPipelineText")) $("#fPipelineText").value = editRun.pipeline_name || "";
   }
   const bb = $("#fBaseBranch");
   if (bb) bb.value = project?.base_branch || "";
@@ -574,6 +626,13 @@ $("#submitForm").onsubmit = async (e) => {
       : (($("#fPipelineText")?.value || "").trim()),
   };
   try {
+    if (state.editingRun) {
+      await api(`/runs/${state.editingRun}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      modal.close();
+      toast("queued run updated");
+      refreshQueue();
+      return;
+    }
     const { run_id } = await api("/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     modal.close();
     location.hash = `#/runs/${run_id}`;

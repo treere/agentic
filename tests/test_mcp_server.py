@@ -58,7 +58,7 @@ def _wait_outcome(store: RunStore, run_id: str, timeout: float = 60.0) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         row = store.get_run(run_id)
-        if row and row["outcome"] != "RUNNING":
+        if row and row["outcome"] not in ("RUNNING", "QUEUED"):
             return row
         time.sleep(0.2)
     raise AssertionError(f"run {run_id} never finished")
@@ -194,7 +194,7 @@ def test_mcp_protocol_roundtrip(tmp_path: Path):
                 status = {}
                 while time.time() < deadline:
                     status = payload(await session.call_tool("run_status", {"run_id": run_id}))
-                    if status["outcome"] != "RUNNING":
+                    if status["outcome"] not in ("RUNNING", "QUEUED"):
                         break
                     await asyncio.sleep(0.3)
                 assert status["outcome"] == "DONE"

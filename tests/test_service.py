@@ -50,7 +50,7 @@ def wait_outcome(client: TestClient, run_id: str, timeout: float = 60.0) -> dict
     deadline = time.time() + timeout
     while time.time() < deadline:
         r = client.get(f"/runs/{run_id}").json()
-        if r["outcome"] != "RUNNING":
+        if r["outcome"] not in ("RUNNING", "QUEUED"):
             return r
         time.sleep(0.3)
     raise AssertionError(f"run {run_id} still RUNNING after {timeout}s")
@@ -78,14 +78,21 @@ def test_submit_rejects_bad_workspace(tmp_path: Path):
     assert r.status_code == 422
 
 
-def test_submit_conflict_on_busy_workspace(git_repo: Path, tmp_path: Path):
+def test_submit_queues_on_busy_workspace(git_repo: Path, tmp_path: Path):
     client = make_client(tmp_path, "sleep", "8")
     r1 = client.post("/runs", json={"task": "slow", "workspace_dir": str(git_repo)})
     assert r1.status_code == 202
     run1 = r1.json()["run_id"]
     try:
         r2 = client.post("/runs", json={"task": "other", "workspace_dir": str(git_repo)})
-        assert r2.status_code == 409
+        assert r2.status_code == 202  # queued, not rejected
+        queued = client.get(f"/runs/{r2.json()['run_id']}").json()
+        assert queued["outcome"] == "QUEUED"
+        assert queued["queue_position"] == 1
+        # cancel the queued run before it starts
+        cancelled = client.delete(f"/runs/{queued['run_id']}")
+        assert cancelled.status_code == 202
+        assert cancelled.json()["status"] == "cancelled"
     finally:
         wait_outcome(client, run1, timeout=60.0)
 

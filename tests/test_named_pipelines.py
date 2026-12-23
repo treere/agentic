@@ -50,7 +50,7 @@ def _wait_done(store: RunStore, run_id: str, timeout: float = 60.0) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         row = store.get_run(run_id)
-        if row and row["outcome"] != "RUNNING":
+        if row and row["outcome"] not in ("RUNNING", "QUEUED"):
             return row
         time.sleep(0.15)
     raise AssertionError(f"run {run_id} never finished")

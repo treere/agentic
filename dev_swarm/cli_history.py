@@ -224,7 +224,7 @@ def _cmd_prune(args) -> int:
     if not args.yes:
         # preview: count without deleting (transaction-free read)
         rows = store.list_runs_filtered(limit=100000)
-        cand = [r for r in rows if r["outcome"] != "RUNNING"
+        cand = [r for r in rows if r["outcome"] not in ("RUNNING", "QUEUED")
                 and (r.get("finished_at") or r.get("created_at") or "") < cutoff]
         print(f"would delete {len(cand)} terminal runs older than {args.older_than} (events go with them)")
         print("re-run with --yes to delete")
@@ -283,4 +283,44 @@ def _cmd_memory(args) -> int:
         tags = f" [{', '.join(e['tags'])}]" if e.get("tags") else ""
         print(f"#{e['id']} {e['created_at'][:16].replace('T', ' ')}{tags} (run {e.get('source_run') or '-'})")
         print(f"  {e['content']}")
+    return 0
+
+
+def _cmd_queue(args) -> int:
+    """List QUEUED runs from a live service (--server) or a --db store."""
+    import json as _json
+    import urllib.request
+
+    if getattr(args, "server", None):
+        headers = {}
+        import os as _os
+
+        token = _os.environ.get("DEV_SWARM_TOKEN") or ""
+        if token:
+            headers["X-DevSwarm-Token"] = token
+        req = urllib.request.Request(f"{args.server.rstrip('/')}/queue", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                entries = _json.load(resp).get("queue", [])
+        except Exception as exc:
+            print(f"cannot fetch queue from {args.server}: {exc}", file=sys.stderr)
+            return 1
+    else:
+        store = _store_for(args.db)
+        rows = store.list_runs_filtered(outcome="QUEUED", limit=100000)
+        rows.reverse()  # FIFO: oldest first
+        per_ws: dict[str, int] = {}
+        entries = []
+        for r in rows:
+            per_ws[r["workspace_dir"]] = per_ws.get(r["workspace_dir"], 0) + 1
+            entries.append({"run_id": r["run_id"], "workspace": r["workspace_dir"],
+                            "task": (r.get("task") or "")[:80],
+                            "position_in_workspace": per_ws[r["workspace_dir"]],
+                            "enqueued_at": r.get("created_at")})
+    if not entries:
+        print("queue empty")
+        return 0
+    for e in entries:
+        print(f"#{e['position_in_workspace']} {e['run_id']} {e.get('workspace', '')} "
+              f"{str(e.get('enqueued_at') or '')[:19].replace('T', ' ')} {str(e.get('task') or '')[:60]}")
     return 0

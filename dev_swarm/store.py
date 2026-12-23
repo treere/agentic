@@ -72,12 +72,13 @@ class RunStore:
 
     # -- runs ------------------------------------------------------------
     def create_run(self, run_id: str, task: str, workspace_dir: str,
-                     pipeline_source: str = "", owner_pid: int = 0) -> None:
+                     pipeline_source: str = "", owner_pid: int = 0,
+                     outcome: str = "RUNNING") -> None:
         with self._connect() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO runs(run_id, task, workspace_dir, created_at, pipeline_source, owner_pid) "
-                "VALUES(?,?,?,?,?,?)",
-                (run_id, task, workspace_dir, _now(), pipeline_source, owner_pid),
+                "INSERT OR IGNORE INTO runs(run_id, task, workspace_dir, created_at, pipeline_source, owner_pid, outcome) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (run_id, task, workspace_dir, _now(), pipeline_source, owner_pid, outcome),
             )
 
     def interrupt_stale_runs(self, current_pid: int, started_before: str) -> int:
@@ -101,7 +102,7 @@ class RunStore:
 
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT run_id, owner_pid, created_at FROM runs WHERE outcome = 'RUNNING'"
+                "SELECT run_id, owner_pid, created_at FROM runs WHERE outcome IN ('RUNNING', 'QUEUED')"
             ).fetchall()
             stale = [r["run_id"] for r in rows
                      if (r["owner_pid"] and r["owner_pid"] != current_pid and not _alive(r["owner_pid"]))
@@ -260,7 +261,7 @@ class RunStore:
         """Delete terminal runs older than cutoff (created or finished). Returns (runs, events)."""
         with self._connect() as conn:
             old = conn.execute(
-                """SELECT run_id FROM runs WHERE outcome != 'RUNNING'
+                """SELECT run_id FROM runs WHERE outcome NOT IN ('RUNNING', 'QUEUED')
                    AND COALESCE(NULLIF(finished_at, ''), created_at) < ?""",
                 (cutoff_iso,),
             ).fetchall()

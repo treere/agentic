@@ -47,6 +47,20 @@ class ApproveRequest(BaseModel):
     decision: str = Field(pattern="^(approve|reject)$")
 
 
+class QueueUpdateRequest(BaseModel):
+    task: str | None = None
+    max_iterations: int | None = Field(default=None, ge=0, le=1000)
+    max_tokens: int | None = Field(default=None, ge=0)
+    command_timeout: float | None = Field(default=None, gt=0, le=86400.0)
+    allow_push: bool | None = None
+    open_pr: bool | None = None
+    skip_approvals: bool | None = None
+    task_kind: str | None = Field(default=None, pattern="^(auto|bugfix|feature|refactor|docs|chore)$")
+    pipeline_name: str | None = Field(default=None, pattern=r"^([A-Za-z0-9_-]*)$")
+    model: str | None = None
+    stall_gate_after: int | None = Field(default=None, ge=0, le=10)
+
+
 from .projects import collect_branch_diff as _collect_branch_diff
 from .projects import present_run as _present_run
 from .projects import present_summary as _present_summary
@@ -159,7 +173,11 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
             rows = store.list_runs_filtered(workspace_exact=_resolved(workspace), limit=100000)
         else:
             rows = store.list_runs()
-        return [_present_summary(r) for r in rows]
+        summaries = [_present_summary(r) for r in rows]
+        positions = {e["run_id"]: e["position_in_workspace"] for e in executor.queue_snapshot()}
+        for s in summaries:
+            s["queue_position"] = positions.get(s["run_id"])
+        return summaries
 
     @app.get("/runs/events")
     async def stream_runs(workspace: str | None = None) -> StreamingResponse:
@@ -169,7 +187,7 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         (plus heartbeats). Replaces client-side polling of GET /runs.
         Optional `workspace` scopes the stream to one project.
         """
-        return StreamingResponse(_runs_feed(store, workspace=_resolved(workspace) if workspace else None),
+        return StreamingResponse(_runs_feed(store, workspace=_resolved(workspace) if workspace else None, executor=executor),
                                  media_type="text/event-stream")
 
     @app.get("/projects")
@@ -202,6 +220,13 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
             raise HTTPException(404, f"unknown run id: {run_id}")
         row["active"] = executor.is_active(run_id)
         row["awaiting_approval"] = executor.pending_approval(run_id)
+        row["queue_position"] = executor.queue_position(run_id)
+        _req = store.get_request(run_id) or {}
+        row["pipeline_name"] = _req.get("pipeline_name", "")
+        row["max_iterations"] = _req.get("max_iterations", row.get("iterations"))
+        row["allow_push"] = bool(_req.get("allow_push"))
+        row["open_pr"] = bool(_req.get("open_pr"))
+        row["worktree"] = bool(_req.get("worktree"))
         row["project_id"] = _project_id(row["workspace_dir"]) if row.get("workspace_dir") else None
         return _present_run(row)
 
@@ -219,15 +244,41 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
             raise HTTPException(404, f"unknown run id: {run_id}")
         return StreamingResponse(_event_stream(store, run_id), media_type="text/event-stream")
 
+    @app.get("/queue")
+    def queue_list() -> dict[str, Any]:
+        return {"queue": executor.queue_snapshot()}
+
+    @app.patch("/runs/{run_id}")
+    def update_run(run_id: str, req: QueueUpdateRequest) -> dict[str, Any]:
+        if store.get_run(run_id) is None:
+            raise HTTPException(404, f"unknown run id: {run_id}")
+        changes = {k: v for k, v in req.model_dump(exclude_none=True).items()}
+        try:
+            updated = executor.update_queued(run_id, **changes)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        if not updated:
+            raise HTTPException(409, f"run {run_id} is not queued")
+        return {"run_id": run_id, "queued": True}
+
+    @app.post("/runs/{run_id}/promote")
+    def promote_run(run_id: str) -> dict[str, Any]:
+        if store.get_run(run_id) is None:
+            raise HTTPException(404, f"unknown run id: {run_id}")
+        if not executor.promote_queued(run_id):
+            raise HTTPException(409, f"run {run_id} is not queued")
+        return {"run_id": run_id, "promoted": True}
+
     @app.delete("/runs/{run_id}", status_code=202)
     def cancel_run(run_id: str) -> dict[str, Any]:
         row = store.get_run(run_id)
         if row is None:
             raise HTTPException(404, f"unknown run id: {run_id}")
-        if row["outcome"] != "RUNNING":
+        if row["outcome"] not in ("RUNNING", "QUEUED"):
             raise HTTPException(409, f"run {run_id} already terminal ({row['outcome']})")
-        if executor.cancel(run_id):
-            return {"run_id": run_id, "status": "cancelling"}
+        status = executor.cancel(run_id)
+        if status:
+            return {"run_id": run_id, "status": status}
         # Stale RUNNING row with no live worker (e.g. after a restart): close it.
         executor.close_stale(run_id)
         return {"run_id": run_id, "status": "cancelled"}
@@ -309,13 +360,16 @@ def _runs_snapshot_cached(store: RunStore, workspace: str | None = None, ttl: fl
 
 
 async def _runs_feed(store: RunStore, poll_interval: float = 1.0, heartbeat_every: int = 15,
-                     workspace: str | None = None):
+                     workspace: str | None = None, executor=None):
     """Yield the runs list immediately, then only when it changes (+ heartbeats)."""
     version = 0
     last_hash = ""
     idle = 0
     while True:
         rows = _runs_snapshot_cached(store, workspace=workspace, ttl=poll_interval)
+        if executor is not None:
+            positions = {e["run_id"]: e["position_in_workspace"] for e in executor.queue_snapshot()}
+            rows = [{**r, "queue_position": positions.get(r["run_id"])} for r in rows]
         digest = _snapshot_hash(rows)
         if digest != last_hash:
             last_hash = digest
@@ -338,7 +392,7 @@ async def _event_stream(store: RunStore, run_id: str, poll_interval: float = 0.4
             last_id = ev["id"]
             yield f"id: {ev['id']}\nevent: {ev['kind']}\ndata: {ev['payload']}\n\n"
         row = store.get_run(run_id)
-        if row and row["outcome"] != "RUNNING":
+        if row and row["outcome"] not in ("RUNNING", "QUEUED"):
             yield "event: done\ndata: {}\n\n"
             return
         await asyncio.sleep(poll_interval)

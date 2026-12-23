@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 import re
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from collections import deque
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -26,16 +27,25 @@ class Executor:
         self.store = store
         self.pipeline = pipeline
         self.pipeline_source = pipeline_source
-        self._pool = ThreadPoolExecutor(max_workers=pool_size, thread_name_prefix="swarm")
         self._tokens: dict[str, threading.Event] = {}
-        self._active: dict[str, str] = {}  # resolved workspace root -> run_id
-        self._futures: dict[str, Future] = {}
         self._approvals: dict[str, dict] = {}  # run_id -> pending gate {step, event, decision}
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        # Scheduler state: FIFO pending queue; a lock key runs one at a time.
+        self._pending: deque[str] = deque()
+        self._pending_params: dict[str, dict] = {}
+        self._running_keys: dict[str, str] = {}  # lock_key -> run_id (executing only)
+        self._running_ids: set[str] = set()
+        self._stopping = False
         try:
             self._daily_token_budget = int(os.environ.get("DEV_SWARM_DAILY_TOKEN_BUDGET") or 0)
         except ValueError:
             self._daily_token_budget = 0
+        self._workers = [
+            threading.Thread(target=self._worker, daemon=True, name=f"swarm-{i}")
+            for i in range(max(1, pool_size))]
+        for w in self._workers:
+            w.start()
 
     def submit(
         self, task: str, workspace_dir: str, config: RunConfig | None = None,
@@ -91,15 +101,23 @@ class Executor:
             if not tools_git.branch_exists(ws, eff_base):
                 raise ValueError(f"base branch not found: {eff_base}")
         lock_key = f"{key}#wt:{run_id}" if eff_wt else key
-        with self._lock:
-            if lock_key in self._active:
-                raise WorkspaceBusyError(f"workspace busy: {key}")
-            self._active[lock_key] = run_id
+        if self._stopping:
+            raise ValueError("executor is shutting down")
+        waiter = lambda rid, step: self._wait_approval(rid, step, bool(config_eff.skip_approvals))
+        params = {
+            "run_id": run_id, "task": task, "workspace": key, "config": config_eff,
+            "roles": roles, "pipeline": pipe, "cancel": token,
+            "pipeline_source": source, "env_snapshot": env_snapshot,
+            "memory_digest": memory_digest, "lock_key": lock_key,
+            "approval_waiter": waiter,
+            "enqueued_at": datetime.now(timezone.utc).isoformat(),
+        }
+        with self._cond:
             self._tokens[run_id] = token
-            self.store.create_run(run_id, task, key, pipeline_source=source, owner_pid=os.getpid())
+            self.store.create_run(run_id, task, key, pipeline_source=source,
+                                  owner_pid=os.getpid(), outcome="QUEUED")
             if request is not None:
                 self.store.save_request(run_id, {**request, "pipeline_source": source})
-            waiter = lambda rid, step: self._wait_approval(rid, step, bool(config_eff.skip_approvals))
             try:
                 recalled = self.store.search_memory(key, task, limit=5)
             except Exception:
@@ -107,10 +125,9 @@ class Executor:
             if recalled:
                 event(run_id, "memory_recalled", count=len(recalled),
                       entry_ids=[e["id"] for e in recalled])
-            fut = self._pool.submit(self._run, run_id, task, key, config_eff, roles,
-                                        pipe, token, source, env_snapshot, memory_digest,
-                                        lock_key, waiter)
-            self._futures[run_id] = fut
+            self._pending_params[run_id] = params
+            self._pending.append(run_id)
+            self._cond.notify_all()
         event(run_id, "submitted", workspace=key)
         return run_id
 
@@ -120,14 +137,134 @@ class Executor:
         self.store.update_run(run_id, {"outcome": "CANCELLED", "phase": "cancelled",
                                        "error": "cancelled while not active (stale run)"})
 
-    def cancel(self, run_id: str) -> bool:
-        """Signal cancellation. True if a live run was holding the token."""
-        with self._lock:
-            token = self._tokens.get(run_id)
+    def cancel(self, run_id: str) -> str | None:
+        """Cancel a run: 'cancelled' if it was queued (removed), 'cancelling'
+        if it is executing (token set), None if neither."""
+        with self._cond:
+            if run_id in self._pending_params:
+                self._pending_params.pop(run_id, None)
+                try:
+                    self._pending.remove(run_id)
+                except ValueError:
+                    pass
+                self._tokens.pop(run_id, None)
+                self._approvals.pop(run_id, None)
+                self._cond.notify_all()
+                queued = True
+            else:
+                queued = False
+                token = self._tokens.get(run_id)
+        if queued:
+            self.store.append_event(run_id, "cancelled", {"note": "cancelled while queued"})
+            self.store.update_run(run_id, {
+                "outcome": "CANCELLED", "phase": "cancelled",
+                "error": "cancelled while queued",
+                "finished_at": datetime.now(timezone.utc).isoformat()})
+            return "cancelled"
         if token is None:
-            return False
+            return None
         token.set()
+        return "cancelling"
+
+    # -- queue introspection / editing --------------------------------------
+    def queue_snapshot(self) -> list[dict]:
+        """Pending entries in global FIFO order with per-workspace positions."""
+        with self._lock:
+            out: list[dict] = []
+            per_key: dict[str, int] = {}
+            for idx, rid in enumerate(list(self._pending)):
+                params = self._pending_params.get(rid)
+                if params is None:
+                    continue
+                lock_key = params["lock_key"]
+                per_key[lock_key] = per_key.get(lock_key, 0) + 1
+                out.append({
+                    "run_id": rid, "workspace": params["workspace"],
+                    "task": str(params["task"])[:120],
+                    "position_global": idx + 1,
+                    "position_in_workspace": per_key[lock_key],
+                    "worktree": lock_key != params["workspace"],
+                    "pipeline_name": getattr(params["config"], "pipeline_name", ""),
+                    "enqueued_at": params["enqueued_at"],
+                })
+            return out
+
+    def queue_position(self, run_id: str) -> int | None:
+        for entry in self.queue_snapshot():
+            if entry["run_id"] == run_id:
+                return entry["position_in_workspace"]
+        return None
+
+    def update_queued(self, run_id: str, **changes) -> bool:
+        """Edit a QUEUED run's mutable submit parameters before it starts.
+
+        Allowed: task, max_iterations, max_tokens, command_timeout,
+        allow_push, open_pr, skip_approvals, task_kind, pipeline_name,
+        model, stall_gate_after. Workspace is immutable. Returns False
+        when the run is not pending. Raises ValueError on invalid values.
+        """
+        allowed = {"task", "max_iterations", "max_tokens", "command_timeout",
+                   "allow_push", "open_pr", "skip_approvals", "task_kind",
+                   "pipeline_name", "model", "stall_gate_after"}
+        unknown = set(changes) - allowed
+        if unknown:
+            raise ValueError(f"fields are not editable on a queued run: {sorted(unknown)}")
+        with self._lock:
+            params = self._pending_params.get(run_id)
+            if params is None:
+                return False
+            current = params["config"]
+        merged = current.model_dump()
+        for key in allowed - {"task"}:
+            if key in changes:
+                merged[key] = changes[key]
+        new_config = RunConfig(**merged)  # validates ranges/slugs
+        new_pipe, new_source = params["pipeline"], params["pipeline_source"]
+        if changes.get("pipeline_name"):
+            new_pipe, new_source = resolve_pipeline(
+                None, params["workspace"], pipeline_name=changes["pipeline_name"])
+        with self._lock:
+            live = self._pending_params.get(run_id)
+            if live is None:
+                return False
+            live["config"] = new_config
+            live["pipeline"] = new_pipe
+            live["pipeline_source"] = new_source
+            if "task" in changes:
+                live["task"] = changes["task"]
+        stored = self.store.get_request(run_id)
+        if stored is None:
+            cfg = live["config"]
+            stored = {"task": live["task"], "workspace_dir": live["workspace"],
+                      "max_iterations": cfg.max_iterations, "max_tokens": cfg.max_tokens,
+                      "command_timeout": cfg.command_timeout,
+                      "allow_push": cfg.allow_push, "open_pr": cfg.open_pr,
+                      "worktree": cfg.worktree, "skip_approvals": cfg.skip_approvals,
+                      "task_kind": cfg.task_kind, "pipeline_name": cfg.pipeline_name,
+                      "stall_gate_after": cfg.stall_gate_after,
+                      "base_branch": cfg.base_branch, "model": cfg.model}
+        stored.update(changes)
+        stored["pipeline_source"] = new_source
+        self.store.save_request(run_id, stored)
         return True
+
+    def promote_queued(self, run_id: str) -> bool:
+        """Move a QUEUED run to the head of its workspace queue segment."""
+        with self._cond:
+            params = self._pending_params.get(run_id)
+            if params is None:
+                return False
+            lock_key = params["lock_key"]
+            first_idx = next(
+                (i for i, rid in enumerate(self._pending)
+                 if self._pending_params.get(rid, {}).get("lock_key") == lock_key),
+                None)
+            if first_idx is None:
+                return False
+            self._pending.remove(run_id)
+            self._pending.insert(first_idx, run_id)
+            self._cond.notify_all()
+            return True
 
     def resubmit(self, run_id: str) -> str:
         """Start a new run with the exact parameters stored for *run_id*."""
@@ -193,36 +330,63 @@ class Executor:
             entry = self._approvals.get(run_id)
             return entry["step"] if entry and entry.get("decision") is None else None
 
-    def _run(self, run_id: str, task: str, workspace_dir: str, config: RunConfig,
-               roles: Roles | None, pipeline: PipelineConfig | None,
-               cancel: threading.Event, pipeline_source: str = "",
-               env_snapshot: dict | None = None, memory_digest: str = "",
-               lock_key: str | None = None, approval_waiter=None) -> None:
+    def _worker(self) -> None:
+        """Scheduler loop: start the first pending run whose key is free."""
+        while True:
+            params: dict | None = None
+            with self._cond:
+                while params is None:
+                    if self._stopping:
+                        return
+                    for rid in list(self._pending):
+                        cand = self._pending_params.get(rid)
+                        if cand is not None and cand["lock_key"] not in self._running_keys:
+                            params = cand
+                            self._pending.remove(rid)
+                            self._pending_params.pop(rid, None)
+                            self._running_keys[cand["lock_key"]] = rid
+                            self._running_ids.add(rid)
+                            break
+                    if params is None:
+                        self._cond.wait(timeout=0.5)
+            self.store.update_run(params["run_id"], {"outcome": "RUNNING", "phase": "plan"})
+            try:
+                self._run(params)
+            finally:
+                with self._cond:
+                    self._running_keys.pop(params["lock_key"], None)
+                    self._running_ids.discard(params["run_id"])
+                    self._cond.notify_all()
+
+    def _run(self, params: dict) -> None:
         from .dotenv import scoped_env
 
+        run_id = params["run_id"]
         try:
-            with scoped_env(env_snapshot or {}):
-                result = run_task(task, workspace_dir, config, roles=roles, run_id=run_id,
-                                  pipeline=pipeline, cancel=cancel, pipeline_source=pipeline_source,
-                                  memory_digest=memory_digest, approval_waiter=approval_waiter, store=self.store)
+            with scoped_env(params.get("env_snapshot") or {}):
+                result = run_task(params["task"], params["workspace"], params["config"],
+                                  roles=params["roles"], run_id=run_id,
+                                  pipeline=params["pipeline"], cancel=params["cancel"],
+                                  pipeline_source=params["pipeline_source"],
+                                  memory_digest=params["memory_digest"],
+                                  approval_waiter=params["approval_waiter"],
+                                  store=self.store)
             self.store.save_result(result)
         except Exception as exc:  # never let the thread die silently
             self.store.append_event(run_id, "failed", {"error": str(exc)[:300]})
             self.store.update_run(run_id, {"outcome": "FAILED", "phase": "failed", "error": str(exc)[:500]})
         finally:
             with self._lock:
-                self._active.pop(lock_key or workspace_dir, None)
-                self._futures.pop(run_id, None)
                 self._tokens.pop(run_id, None)
                 self._approvals.pop(run_id, None)
 
     def active_count(self) -> int:
         with self._lock:
-            return len(self._futures)
+            return len(self._running_ids)
 
     def is_active(self, run_id: str) -> bool:
         with self._lock:
-            return run_id in self._futures
+            return run_id in self._running_ids
 
     def active_for(self, workspace_dir: str) -> str | None:
         try:
@@ -230,19 +394,27 @@ class Executor:
         except Exception:
             return None
         with self._lock:
-            return self._active.get(key)
+            return self._running_keys.get(key)
 
     def shutdown(self) -> None:
-        """Mark in-flight runs interrupted; stop accepting new work."""
-        with self._lock:
-            pending = dict(self._active)
+        """Mark running/queued runs interrupted; release gate waiters; stop workers."""
+        with self._cond:
+            self._stopping = True
+            running = dict(self._running_keys)
+            pending_ids = list(self._pending)
+            self._pending.clear()
+            self._pending_params.clear()
             waiting = list(self._approvals.values())
+            self._cond.notify_all()
         for entry in waiting:  # release gate waiters so worker threads can exit
             if entry.get("decision") is None:
                 entry["decision"] = "reject"
             entry["event"].set()
-        for ws_key, run_id in pending.items():
+        for ws_key, run_id in running.items():
             self.store.append_event(run_id, "interrupted", {"workspace": ws_key})
             self.store.update_run(run_id, {"outcome": "INTERRUPTED", "phase": "failed",
                                            "error": "service shutdown before completion"})
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        for run_id in pending_ids:
+            self.store.append_event(run_id, "interrupted", {"note": "queued at shutdown"})
+            self.store.update_run(run_id, {"outcome": "INTERRUPTED", "phase": "failed",
+                                           "error": "service shutdown before start"})

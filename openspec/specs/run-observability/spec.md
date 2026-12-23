@@ -61,3 +61,10 @@ Seeded message histories SHALL be trimmed to a bounded number of complete turns 
 - **WHEN** an agent's history exceeds the turn cap
 - **THEN** the next call receives a trimmed history whose tool pairs remain intact
 
+### Requirement: Streamed tool events persist like step events
+`tool_call` and `tool_result` events SHALL be stored in the run event stream and replayed to late subscribers identically to other kinds.
+
+#### Scenario: Late subscriber replays tool activity
+- **WHEN** a client opens the event stream after tool calls happened
+- **THEN** the replay includes the tool_call/tool_result events in order
+

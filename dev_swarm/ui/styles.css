@@ -56,7 +56,7 @@ table.runs tbody tr { cursor: pointer; }
 table.runs tbody tr:hover { background: var(--surface); }
 .pill { display: inline-block; padding: .1rem .55rem; border-radius: 999px; font-size: .75rem; font-weight: 600; }
 .DONE, .ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
-.RUNNING, .warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.RUNNING, .QUEUED, .warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
 .FAILED, .CANCELLED, .INTERRUPTED, .bad { background: color-mix(in srgb, var(--bad) 16%, transparent); color: var(--bad); }
 .copy { padding: .1rem .4rem; font-size: .75rem; }
 

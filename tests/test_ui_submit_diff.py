@@ -39,7 +39,7 @@ def wait_outcome(client: TestClient, run_id: str, timeout: float = 60.0) -> dict
     deadline = time.time() + timeout
     while time.time() < deadline:
         r = client.get(f"/runs/{run_id}").json()
-        if r["outcome"] != "RUNNING":
+        if r["outcome"] not in ("RUNNING", "QUEUED"):
             return r
         time.sleep(0.3)
     raise AssertionError(f"run {run_id} still RUNNING")
@@ -86,13 +86,17 @@ def test_retry_unknown_and_missing_params(tmp_path: Path):
     assert r.status_code == 422
 
 
-def test_retry_busy_workspace_conflict(git_repo: Path, tmp_path: Path):
+def test_retry_busy_workspace_queues(git_repo: Path, tmp_path: Path):
     client = app_with_verify(tmp_path, "r3.db", "sleep", "6")
     done = client.post("/runs", json={"task": "quick", "workspace_dir": str(git_repo)}).json()["run_id"]
     wait_outcome(client, done)
     slow = client.post("/runs", json={"task": "slow", "workspace_dir": str(git_repo)}).json()["run_id"]
     try:
-        assert client.post(f"/runs/{done}/retry").status_code == 409
+        retry = client.post(f"/runs/{done}/retry")
+        assert retry.status_code == 202  # queued behind the slow run, not rejected
+        retry_id = retry.json()["run_id"]
+        assert retry_id != done
+        assert wait_outcome(client, retry_id, timeout=60.0)["outcome"] == "DONE"
     finally:
         wait_outcome(client, slow, timeout=60.0)
 

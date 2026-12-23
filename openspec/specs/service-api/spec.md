@@ -181,3 +181,35 @@ Project summaries SHALL include `pipelines`: the sorted names of named pipeline 
 - **WHEN** a client fetches `GET /projects` for a repo with `.devswarm/pipelines/bugfix.toml`
 - **THEN** that project's entry lists `"bugfix"` in `pipelines`
 
+### Requirement: Queue endpoint and payload fields
+The service SHALL provide `GET /queue` returning ordered queued entries, and run payloads SHALL include `queue_position` (null unless QUEUED). Submit SHALL NOT return 409 for a busy workspace anymore.
+
+#### Scenario: Busy workspace submit succeeds as queued
+- **WHEN** a client submits to a workspace with an active run
+- **THEN** the response is 202 with a run id whose payload shows QUEUED and its position
+
+### Requirement: Edit queued runs over HTTP
+The service SHALL provide `PATCH /runs/{id}` accepting mutable submit fields for QUEUED runs only (409 otherwise, 404 unknown), applying the stored request and pending execution parameters atomically. `POST /runs/{id}/promote` SHALL move a queued run to the head of its workspace queue (409 when not queued).
+
+#### Scenario: Edit via dashboard form
+- **WHEN** a client patches a queued run's task text
+- **THEN** the queued execution uses the new text when it starts
+
+### Requirement: Project memory endpoints
+The service SHALL expose `GET /projects/{id}/memory` (entries newest-first, bounded) and `DELETE /projects/{id}/memory/{entry_id}` (workspace-scoped), both token-gated like other project routes, 404 for unknown project or entry.
+
+#### Scenario: Operator inspects memory
+- **WHEN** a client fetches a project's memory
+- **THEN** it receives that workspace's entries only
+
+#### Scenario: Delete is scoped
+- **WHEN** a client deletes an entry id belonging to another workspace via this project's route
+- **THEN** the response is 404 and the other entry remains
+
+### Requirement: Recall is visible per run
+Submit SHALL emit a `memory_recalled` event (count and entry ids) when recalled entries were injected into the run's digest.
+
+#### Scenario: Run history shows recalled knowledge
+- **WHEN** a run starts with matching memory entries
+- **THEN** its event stream contains memory_recalled with those ids
+

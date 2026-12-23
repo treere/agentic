@@ -119,3 +119,17 @@ The `init` command SHALL target the current directory when `--dir` is omitted, a
 - **WHEN** an operator runs with `--pipeline bugfix`
 - **THEN** the bugfix pipeline file is resolved and used for the run
 
+### Requirement: CLI queue listing
+`dev-swarm queue` SHALL list queued runs (position, workspace, age) from a service or a `--db` store, without starting anything.
+
+#### Scenario: Terminal queue check
+- **WHEN** an operator runs the queue command while tasks wait
+- **THEN** entries print in FIFO order with positions
+
+### Requirement: CLI memory management
+`dev-swarm memory` SHALL list a workspace's entries from `--db` (default `.dev_swarm.db`), support `--forget <id>` for one entry and `--clear-all` for the workspace. `--dir` defaults to the current directory.
+
+#### Scenario: Terminal cleanup
+- **WHEN** an operator runs memory --forget 3 against the service db
+- **THEN** entry 3 for that workspace is removed and the rest remain
+

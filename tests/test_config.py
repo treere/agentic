@@ -323,7 +323,7 @@ def test_legacy_stored_request_ignores_verify_keys(git_repo: Path, tmp_path: Pat
         row = None
         while _time.time() < deadline:
             row = store.get_run(run_id)
-            if row and row["outcome"] != "RUNNING":
+            if row and row["outcome"] not in ("RUNNING", "QUEUED"):
                 break
             _time.sleep(0.3)
         assert row and row["outcome"] == "DONE", row  # legacy keys ignored, TOML verification used

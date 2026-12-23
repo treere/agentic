@@ -130,7 +130,7 @@ def test_two_worktree_runs_parallel_same_repo(tmp_path: Path):
             deadline = time.time() + 60
             while time.time() < deadline:
                 row = store.get_run(rid)
-                if row and row["outcome"] != "RUNNING":
+                if row and row["outcome"] not in ("RUNNING", "QUEUED"):
                     break
                 time.sleep(0.3)
             assert row and row["outcome"] == "DONE", (rid, row)

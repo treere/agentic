@@ -29,7 +29,7 @@ def compute_stats(store: RunStore, workspace_like: str | None = None,
     rows = store.list_runs_filtered(workspace_like=workspace_like, since=since,
                                     until=until, limit=100000, light=True)
     by_outcome: Counter[str] = Counter(r["outcome"] for r in rows)
-    term = [r for r in rows if r["outcome"] != "RUNNING"]
+    term = [r for r in rows if r["outcome"] not in ("RUNNING", "QUEUED")]
     done = by_outcome.get("DONE", 0)
     durs: list[float] = []
     for r in term:

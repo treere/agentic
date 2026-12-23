@@ -67,3 +67,24 @@ The `run_submit` tool SHALL accept an optional `pipeline_name` argument with the
 - **WHEN** an MCP client submits with `pipeline_name = "review-only"`
 - **THEN** the review-only pipeline runs and its source is recorded
 
+### Requirement: MCP queue listing and queued cancel
+The MCP server SHALL provide `queue_list`, and run cancellation SHALL handle queued runs (removal) distinctly from running ones.
+
+#### Scenario: MCP client manages the queue
+- **WHEN** a client lists the queue and cancels a queued entry
+- **THEN** positions update and the cancelled entry never executes
+
+### Requirement: Manage queued runs over MCP
+The MCP server SHALL provide `queue_update` (partial parameter edit, queued-only) and `queue_promote` (move to head of its workspace queue) tools, alongside `queue_list` and queued-aware cancellation.
+
+#### Scenario: MCP client reprioritizes
+- **WHEN** a client promotes a queued run
+- **THEN** that run is next for its workspace while other workspaces are unaffected
+
+### Requirement: Delete memory entries over MCP
+The `memory_delete` tool SHALL delete one entry scoped to the resolved project/workspace, erroring on unknown project or entry.
+
+#### Scenario: MCP client prunes a bad memory
+- **WHEN** a client deletes an entry by id for the right project
+- **THEN** later memory_list calls no longer include it
+

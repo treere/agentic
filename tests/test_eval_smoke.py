@@ -198,7 +198,7 @@ committed = false
         deadline = time.time() + 60
         while time.time() < deadline:
             row = store.get_run(run_id)
-            if row and row["outcome"] != "RUNNING":
+            if row and row["outcome"] not in ("RUNNING", "QUEUED"):
                 break
             time.sleep(0.2)
         assert row and row["outcome"] == "DONE", row

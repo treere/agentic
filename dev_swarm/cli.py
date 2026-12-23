@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .api import load_run, run_task
 from .cli_history import (_cmd_cleanup_branches, _cmd_export, _cmd_history,
-                        _cmd_memory, _cmd_prune, _cmd_stats)
+                        _cmd_memory, _cmd_prune, _cmd_queue, _cmd_stats)
 from .models import RunConfig
 
 
@@ -153,6 +153,10 @@ def build_parser() -> argparse.ArgumentParser:
     mem.add_argument("--db", default=".dev_swarm.db")
     mem.add_argument("--forget", type=int, default=None, help="Delete one memory entry by id.")
     mem.add_argument("--clear-all", action="store_true", help="Delete all memory entries for the workspace.")
+
+    qq = sub.add_parser("queue", help="List queued runs (from a service or a --db store).")
+    qq.add_argument("--server", default=None, help="Service URL (default: read --db).")
+    qq.add_argument("--db", default=".dev_swarm.db")
 
     h = sub.add_parser("history", help="Browse recorded runs (service store).")
     h.add_argument("run_id", nargs="?", default=None, help="Show one run's timeline.")
@@ -359,6 +363,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_history(args)
     if args.cmd == "memory":
         return _cmd_memory(args)
+    if args.cmd == "queue":
+        return _cmd_queue(args)
     if args.cmd == "export":
         return _cmd_export(args)
     if args.cmd == "stats":

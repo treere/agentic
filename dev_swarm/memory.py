@@ -44,7 +44,7 @@ def build_digest(store: RunStore, workspace_dir: str, limit: int = DEFAULT_LIMIT
         rows = store.list_runs_filtered(workspace_exact=resolved, limit=100)
     except Exception:
         return ""
-    terminal = [r for r in rows if r.get("outcome") != "RUNNING"][:limit]
+    terminal = [r for r in rows if r.get("outcome") not in ("RUNNING", "QUEUED")][:limit]
     parts: list[str] = [_entry(r) for r in terminal]
     try:
         entries = (store.search_memory(resolved, task, limit=5) if task

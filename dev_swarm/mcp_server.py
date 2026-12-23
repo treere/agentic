@@ -134,6 +134,23 @@ class ControlPlane:
         path = self._resolve_project_path(project_id, workspace)
         return self.store.list_memory(path, limit=max(1, min(limit, 500)))
 
+    def queue_list(self) -> list[dict[str, Any]]:
+        return self.executor.queue_snapshot()
+
+    def queue_update(self, run_id: str, **changes: Any) -> dict[str, Any]:
+        if self.store.get_run(run_id) is None:
+            raise ValueError(f"unknown run id: {run_id}")
+        if not self.executor.update_queued(run_id, **changes):
+            raise ValueError(f"run {run_id} is not queued")
+        return {"run_id": run_id, "queued": True}
+
+    def queue_promote(self, run_id: str) -> dict[str, Any]:
+        if self.store.get_run(run_id) is None:
+            raise ValueError(f"unknown run id: {run_id}")
+        if not self.executor.promote_queued(run_id):
+            raise ValueError(f"run {run_id} is not queued")
+        return {"run_id": run_id, "promoted": True}
+
     def memory_delete(self, entry_id: int, project_id: str | None = None,
                       workspace: str | None = None) -> dict[str, Any]:
         path = self._resolve_project_path(project_id, workspace)
@@ -154,10 +171,11 @@ class ControlPlane:
         row = self.store.get_run(run_id)
         if row is None:
             raise ValueError(f"unknown run id: {run_id}")
-        if row["outcome"] != "RUNNING":
+        if row["outcome"] not in ("RUNNING", "QUEUED"):
             raise ValueError(f"run {run_id} already terminal ({row['outcome']})")
-        if self.executor.cancel(run_id):
-            return {"run_id": run_id, "status": "cancelling"}
+        status = self.executor.cancel(run_id)
+        if status:
+            return {"run_id": run_id, "status": status}
         self.executor.close_stale(run_id)
         return {"run_id": run_id, "status": "cancelled"}
 
@@ -283,6 +301,32 @@ def create_mcp_server(store_path: str | Path = ".dev_swarm.db",
                       workspace: str | None = None) -> dict[str, Any]:
         """Delete one project-memory entry by id (workspace-scoped)."""
         return plane.memory_delete(entry_id, project_id=project_id, workspace=workspace)
+
+    @tool(read_only=True)
+    def queue_list() -> list[dict[str, Any]]:
+        """List QUEUED runs in FIFO order with per-workspace positions."""
+        return plane.queue_list()
+
+    @tool()
+    def queue_update(run_id: str, task: str | None = None, max_iterations: int | None = None,
+                     max_tokens: int | None = None, command_timeout: float | None = None,
+                     allow_push: bool | None = None, open_pr: bool | None = None,
+                     skip_approvals: bool | None = None, task_kind: str | None = None,
+                     pipeline_name: str | None = None, model: str | None = None,
+                     stall_gate_after: int | None = None) -> dict[str, Any]:
+        """Edit a QUEUED run's mutable submit parameters before it starts."""
+        changes = {k: v for k, v in {
+            "task": task, "max_iterations": max_iterations, "max_tokens": max_tokens,
+            "command_timeout": command_timeout, "allow_push": allow_push,
+            "open_pr": open_pr, "skip_approvals": skip_approvals, "task_kind": task_kind,
+            "pipeline_name": pipeline_name, "model": model,
+            "stall_gate_after": stall_gate_after}.items() if v is not None}
+        return plane.queue_update(run_id, **changes)
+
+    @tool()
+    def queue_promote(run_id: str) -> dict[str, Any]:
+        """Move a QUEUED run to the head of its workspace queue."""
+        return plane.queue_promote(run_id)
 
     @tool()
     def run_approve(run_id: str, decision: str) -> dict[str, Any]:
