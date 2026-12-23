@@ -18,9 +18,12 @@ def run_task(
     roles: Roles | None = None, run_id: str | None = None,
     pipeline: PipelineConfig | None = None, cancel: threading.Event | None = None,
     pipeline_source: str = "", memory_digest: str = "",
-    approval_waiter=None, store=None,
+    approval_waiter=None, store=None, pipeline_name: str = "",
 ) -> RunResult:
     config = config or RunConfig()
+    if pipeline is None and pipeline_name:
+        pipeline, resolved = resolve_pipeline(None, workspace_dir, pipeline_name=pipeline_name)
+        pipeline_source = pipeline_source or resolved
     if pipeline is None:
         pipeline, resolved = resolve_pipeline(None, workspace_dir)
         pipeline_source = pipeline_source or resolved

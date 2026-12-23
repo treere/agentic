@@ -89,6 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--skip-approvals", action="store_true", help="Auto-approve pipeline approval gates (recorded as events).")
     r.add_argument("--task-kind", choices=["auto", "bugfix", "feature", "refactor", "docs", "chore"],
                    default="auto", help="Force task classification for when-routing (default: auto).")
+    r.add_argument("--pipeline", dest="pipeline_name", default="",
+                   help="Named pipeline file in the workspace (.devswarm/pipelines/<name>.toml).")
     r.add_argument("--base-branch", default="", help="Start from this branch (default: project config or current HEAD).")
     r.add_argument("--model", default=None, help="pydantic-ai model string (unset = heuristic fallback).")
     r.add_argument("--store-dir", default=".dev_swarm_runs")
@@ -130,6 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--skip-approvals", action="store_true")
     b.add_argument("--task-kind", choices=["auto", "bugfix", "feature", "refactor", "docs", "chore"],
                    default="auto")
+    b.add_argument("--pipeline", dest="pipeline_name", default="")
     b.add_argument("--base-branch", default="")
     b.add_argument("--model", default=None)
 
@@ -303,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
             "allow_push": args.push, "open_pr": args.open_pr, "worktree": args.worktree,
             "skip_approvals": args.skip_approvals,
             "task_kind": args.task_kind,
+            "pipeline_name": args.pipeline_name,
             "base_branch": args.base_branch,
             "model": args.model,
         }).encode()
@@ -397,6 +401,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_push=args.push, open_pr=args.open_pr, worktree=args.worktree,
             skip_approvals=args.skip_approvals,
             task_kind=args.task_kind,
+            pipeline_name=args.pipeline_name,
             base_branch=args.base_branch,
             model=args.model,
             store_dir=args.store_dir,
@@ -407,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         from .config import resolve_pipeline
 
-        pipeline, source = resolve_pipeline(args.config, str(ws))
+        pipeline, source = resolve_pipeline(args.config, str(ws), pipeline_name=args.pipeline_name)
     except (ValueError, OSError) as exc:
         print(f"invalid config: {exc}", file=sys.stderr)
         return 2

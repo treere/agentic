@@ -35,6 +35,7 @@ class RunConfig(BaseModel):
     worktree: bool = False
     skip_approvals: bool = False  # auto-approve pipeline approval gates (recorded)
     task_kind: Literal["auto", "bugfix", "feature", "refactor", "docs", "chore"] = "auto"
+    pipeline_name: str = Field(default="", pattern=r"^([A-Za-z0-9_-]*)$")
     base_branch: str = ""
     model: str | None = None  # pydantic-ai model string, e.g. "openai:gpt-4o-mini" or "openai-codex:..."
     # "" = do not write a per-run JSON file (service/library runs use the

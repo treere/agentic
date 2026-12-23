@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import tools_git
+from .config import list_named_pipelines
 from .store import RunStore
 from .workspace import Workspace
 
@@ -166,6 +167,7 @@ def summarize_projects(store: RunStore, roots: list[str],
             "config_source": config_source,
             "runs": entry["runs"] if entry else 0,
             "active": bool(entry and entry["active"]),
+            "pipelines": list_named_pipelines(p) if exists else [],
             "worktree_supported": wt_supported,
             "worktree_default": wt_default,
             "base_branch": wt_base,

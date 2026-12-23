@@ -60,3 +60,10 @@ The MCP control server SHALL provide a `memory_list` tool returning a workspace'
 - **WHEN** an MCP client lists memory for a known project
 - **THEN** it receives that project's entries only
 
+### Requirement: MCP submit accepts pipeline_name
+The `run_submit` tool SHALL accept an optional `pipeline_name` argument with the same validation and resolution as the HTTP field.
+
+#### Scenario: MCP client selects a workflow
+- **WHEN** an MCP client submits with `pipeline_name = "review-only"`
+- **THEN** the review-only pipeline runs and its source is recorded
+

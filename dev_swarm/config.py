@@ -341,17 +341,53 @@ def _inline_file(base_dir: Path | None, ref: str, owner: str, kind: str) -> str:
 PROJECT_FILENAME = "devswarm.toml"
 
 
+import re as _re
+
+PIPELINE_NAME_RE = _re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def list_named_pipelines(workspace_dir: str | Path) -> list[str]:
+    """Sorted names of named pipeline files discoverable in a workspace."""
+    root = Path(workspace_dir).expanduser()
+    names: set[str] = set()
+    pipes_dir = root / ".devswarm" / "pipelines"
+    if pipes_dir.is_dir():
+        names.update(p.stem for p in pipes_dir.glob("*.toml") if p.is_file())
+    if root.is_dir():
+        names.update(p.name[: -len(".pipeline.toml")]
+                     for p in root.glob("*.pipeline.toml") if p.is_file())
+    return sorted(n for n in names if PIPELINE_NAME_RE.match(n))
+
+
 def resolve_pipeline(
     explicit: str | Path | None, workspace_dir: str | Path | None = None,
+    pipeline_name: str = "",
 ) -> tuple[PipelineConfig, str]:
-    """Resolve which pipeline to run. Precedence: flag > project dir > project file > default.
+    """Resolve which pipeline to run.
 
-    Returns (config, source) with source like `explicit:<path>`, `project:<path>`
-    or `default`. Raises ValueError (naming the file) for broken configs.
+    Precedence: explicit flag > named pipeline > project dir > project
+    file > default. Returns (config, source) with source like
+    `explicit:<path>`, `named:<path>`, `project:<path>` or `default`.
+    Raises ValueError (naming the file) for broken configs.
     """
     if explicit:
         path = str(Path(explicit).expanduser())
         return load_pipeline(path, source=path), f"explicit:{path}"
+    if pipeline_name:
+        if not PIPELINE_NAME_RE.match(pipeline_name):
+            raise ValueError(
+                f"invalid pipeline name {pipeline_name!r} (expected [A-Za-z0-9_-]+)")
+        if workspace_dir is None:
+            raise ValueError(f"pipeline {pipeline_name!r} requires a workspace directory")
+        root = Path(workspace_dir).expanduser().resolve()
+        candidates = [root / ".devswarm" / "pipelines" / f"{pipeline_name}.toml",
+                      root / f"{pipeline_name}.pipeline.toml"]
+        for cand in candidates:
+            if cand.is_file():
+                return load_pipeline(cand, source=str(cand)), f"named:{cand}"
+        raise ValueError(
+            f"unknown pipeline {pipeline_name!r}; searched: "
+            + ", ".join(str(c) for c in candidates))
     if workspace_dir is not None:
         try:
             root = Path(workspace_dir).expanduser().resolve()

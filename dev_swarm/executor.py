@@ -70,10 +70,13 @@ class Executor:
         memory_digest = build_digest(self.store, key, task=task)
         run_id = uuid4().hex[:12]
         token = threading.Event()
+        config_eff_pre = config or RunConfig()
         if pipeline is not None:
             pipe, source = pipeline, "explicit:provided"
         elif self.pipeline is not None:
             pipe, source = self.pipeline, self.pipeline_source
+        elif config_eff_pre.pipeline_name:
+            pipe, source = resolve_pipeline(None, key, pipeline_name=config_eff_pre.pipeline_name)
         else:
             # Per-submit discovery: explicit flag handled by callers, else
             # workspace devswarm.toml, else built-in default. Broken project
@@ -133,6 +136,7 @@ class Executor:
             worktree=stored.get("worktree", False),
             skip_approvals=stored.get("skip_approvals", False),
             task_kind=stored.get("task_kind", "auto"),
+            pipeline_name=stored.get("pipeline_name", ""),
             base_branch=stored.get("base_branch", ""),
             model=stored.get("model"),
         )

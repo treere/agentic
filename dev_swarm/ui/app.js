@@ -478,6 +478,17 @@ function followRun(runId, live) {
 
 /* ---------- submit modal ---------- */
 const modal = $("#submitModal");
+function populatePipelines(names) {
+  const sel = $("#fPipeline");
+  if (!sel) return;
+  sel.innerHTML = `<option value="">Default (project pipeline)</option>` +
+    (names || []).map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+}
+function showPipelinePick(fromProject) {
+  const pick = $("#pipelinePickWrap"), text = $("#pipelineTextWrap");
+  if (pick) pick.hidden = !fromProject;
+  if (text) text.hidden = !!fromProject;
+}
 function openSubmit(project) {
   state.submitProject = project || null;
   $("#submitErr").textContent = "";
@@ -489,10 +500,13 @@ function openSubmit(project) {
     dir.value = project.path;
     $("#projectChipName").textContent = project.name;
     $("#projectChipPath").textContent = project.path;
+    showPipelinePick(true);
+    populatePipelines(project.pipelines || []);
   } else {
     chip.hidden = true;
     pick.hidden = false;
     dir.disabled = false;
+    showPipelinePick(false);
     populateProjectPicker();
   }
   const bb = $("#fBaseBranch");
@@ -512,7 +526,12 @@ async function populateProjectPicker() {
     const projects = await fetchProjects(true);
     sel.innerHTML = `<option value="">Custom path…</option>` +
       projects.map((p) => `<option value="${esc(p.path)}">${esc(p.name)} — ${esc(p.path)}</option>`).join("");
-    sel.onchange = () => { if (sel.value) $("#fDir").value = sel.value; };
+    sel.onchange = () => {
+      if (sel.value) $("#fDir").value = sel.value;
+      const proj = projects.find((p) => p.path === sel.value);
+      showPipelinePick(!!proj);
+      if (proj) populatePipelines(proj.pipelines || []);
+    };
   } catch { /* picker stays custom-only */ }
 }
 $("#newRunBtn").onclick = () => openSubmit(null);
@@ -529,6 +548,9 @@ $("#submitForm").onsubmit = async (e) => {
     allow_push: $("#fPush").checked,
     open_pr: $("#fOpenPr").checked,
     worktree: $("#fWorktree").checked,
+    pipeline_name: $("#pipelinePickWrap")?.hidden === false
+      ? ($("#fPipeline")?.value || "")
+      : (($("#fPipelineText")?.value || "").trim()),
   };
   try {
     const { run_id } = await api("/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
