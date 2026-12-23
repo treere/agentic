@@ -36,14 +36,16 @@ def test_read_tools_bounded_and_escape_safe(tmp_path: Path):
     ws = _ws(tmp_path)
     ctx = _Ctx(ws)
     assert "hello-marker-content" in agent_tools.read_file(ctx, "f.txt")  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
+    from pydantic_ai import ModelRetry
+
+    with pytest.raises(ModelRetry):
         agent_tools.read_file(ctx, "../outside.txt")  # type: ignore[arg-type]
     assert "f.txt" in agent_tools.list_files(ctx)  # type: ignore[arg-type]
     hits = agent_tools.grep(ctx, "hello-marker")  # type: ignore[arg-type]
     assert "f.txt:1:" in hits
     assert "hidden.txt" not in hits  # .git skipped
     assert agent_tools.grep(ctx, "nomatch-xyz") == "(no matches)"  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="invalid regex"):
+    with pytest.raises(ModelRetry, match="invalid regex"):
         agent_tools.grep(ctx, "[unterminated")  # type: ignore[arg-type]
 
 

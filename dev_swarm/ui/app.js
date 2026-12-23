@@ -1,7 +1,7 @@
 /* dev-swarm dashboard. Vanilla JS, no dependencies. API: GET /runs, /runs/:id, /runs/:id/events, /runs/:id/diff, POST /runs, /runs/:id/retry, DELETE /runs/:id. */
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const KINDS = ["submitted", "phase", "approval_requested", "approval_granted", "approval_rejected", "approval_timeout", "retry", "failed", "done", "cancelled", "interrupted", "result"];
+const KINDS = ["submitted", "phase", "tool_call", "tool_result", "approval_requested", "approval_granted", "approval_rejected", "approval_timeout", "retry", "failed", "done", "cancelled", "interrupted", "result"];
 // Optional API token (password-protected LAN deploys): ?token=... on first
 // load is stored once; APIs send it as a header, EventSource as a query.
 const swarmToken = (() => {

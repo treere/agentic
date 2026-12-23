@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from pydantic_ai import FunctionToolset, RunContext
+from pydantic_ai import FunctionToolset, ModelRetry, RunContext
 
 from . import tools_fs
 from .observability import redact
@@ -25,9 +25,14 @@ _SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__"}
 
 def read_file(ctx: RunContext[Workspace], path: str) -> str:
     """Read a text file in the workspace (bounded to 20000 chars)."""
-    target = ctx.deps.resolve(path)
-    with target.open("r", encoding="utf-8", errors="replace") as fh:
-        return redact(fh.read(_READ_CAP + 1)[:_READ_CAP])
+    try:
+        target = ctx.deps.resolve(path)
+        with target.open("r", encoding="utf-8", errors="replace") as fh:
+            return redact(fh.read(_READ_CAP + 1)[:_READ_CAP])
+    except OSError as exc:
+        raise ModelRetry(f"cannot read {path!r}: {exc.strerror or exc}") from exc
+    except Exception as exc:  # path escapes etc: let the model correct itself
+        raise ModelRetry(str(exc)) from exc
 
 
 def list_files(ctx: RunContext[Workspace], pattern: str = "**/*") -> list[str]:
@@ -44,7 +49,7 @@ def grep(ctx: RunContext[Workspace], pattern: str, path: str = "") -> str:
     try:
         rx = re.compile(pattern)
     except re.error as exc:
-        raise ValueError(f"invalid regex {pattern!r}: {exc}") from exc
+        raise ModelRetry(f"invalid regex {pattern!r}: {exc}") from exc
     root = ctx.deps.root
     base = ctx.deps.resolve(path) if path else root
     candidates: list[Path] = []
@@ -80,7 +85,7 @@ def make_remember_tool(writer):
         """Record a durable project-memory entry (decision, convention, gotcha) for future runs in this repo."""
         text = (content or "").strip()
         if not text:
-            raise ValueError("content must not be empty")
+            raise ModelRetry("content must not be empty")
         entry_id = writer(text[:500], [t.strip() for t in tags.split(",") if t.strip()])
         return f"remembered (entry {entry_id})"
 

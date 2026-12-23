@@ -26,6 +26,10 @@ def add_event_sink(fn: object) -> None:
         _event_sinks.append(fn)
 
 
+def has_event_sinks() -> bool:
+    return bool(_event_sinks)
+
+
 def add_secret(value: str) -> None:
     if value and len(value) >= 8 and value not in _configured_secrets:
         _configured_secrets.append(value)

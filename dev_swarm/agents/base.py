@@ -6,6 +6,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeVar
 
+from .. import observability
 from ..config import StepDef
 from ..llm import ModelConfigError
 from ..models import RunConfig
@@ -66,13 +67,36 @@ def resolve_prompt(ctx: AgentContext, default: str) -> str:
     return default
 
 
+
+def _make_tool_event_handler(run_id: str | None):
+    """Async ProcessEventStream handler emitting redacted tool activity events."""
+    if not run_id:
+        return None
+    from pydantic_ai.messages import FunctionToolCallEvent, FunctionToolResultEvent
+
+    async def _handler(ctx, stream) -> None:
+        async for ev in stream:
+            if isinstance(ev, FunctionToolCallEvent):
+                part = ev.part
+                observability.event(run_id, "tool_call", tool=part.tool_name,
+                                    call_id=part.tool_call_id,
+                                    args=str(getattr(part, "args", ""))[:300])
+            elif isinstance(ev, FunctionToolResultEvent):
+                part = ev.part
+                observability.event(run_id, "tool_result", tool=part.tool_name,
+                                    call_id=part.tool_call_id,
+                                    result=str(ev.content)[:300])
+
+    return _handler
+
+
 def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
             session_id: str | None = None, usage_sink: list | None = None,
             toolsets: list | None = None, deps=None,
             message_history: list | None = None, history_sink: list | None = None,
             cancel_event: threading.Event | None = None,
             native_tools: str = "auto", fallback_model: str | None = None,
-            usage_limits=None) -> T | None:
+            usage_limits=None, event_handler=None) -> T | None:
     """Try a real pydantic-ai call. Returns None when unavailable (no model/package/key).
 
     Explicit misconfiguration (ModelConfigError) and operator cancellation
@@ -103,7 +127,7 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
                 agent = build_agent(output_type, system, model, session_id=session_id,
                                     toolsets=toolsets,
                                     deps_type=type(deps) if deps is not None else None,
-                                    fallback_model=fallback_model)
+                                    fallback_model=fallback_model, event_handler=event_handler)
                 result = agent.run_sync(prompt, message_history=message_history or None,
                                         deps=deps, cancellation_token=token,
                                         usage_limits=usage_limits)
@@ -139,7 +163,8 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
                         agent = build_agent(PromptedOutput(output_type), system, model,
                                             session_id=session_id, toolsets=toolsets,
                                             deps_type=type(deps) if deps is not None else None,
-                                            fallback_model=fallback_model)
+                                            fallback_model=fallback_model,
+                                            event_handler=event_handler)
                         result = agent.run_sync(prompt, message_history=message_history or None,
                                                 deps=deps, cancellation_token=token,
                                                 usage_limits=usage_limits)
@@ -220,6 +245,8 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                        "Use it sparingly, one fact per call.")
     history = getattr(ctx, "message_history", None) or []
     cancel_event = getattr(ctx, "cancel", None)
+    event_handler = (_make_tool_event_handler(getattr(ctx, "run_id", None))
+                     if observability.has_event_sinks() else None)
     fallback_model = getattr(agent_def, "fallback_model", None)
     try:
         from pydantic_ai import UsageLimits
@@ -236,7 +263,8 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                           toolsets=read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
                           cancel_event=cancel_event, native_tools=native_mode,
-                          fallback_model=fallback_model, usage_limits=usage_limits)
+                          fallback_model=fallback_model, usage_limits=usage_limits,
+                          event_handler=event_handler)
     from ..llm import is_custom
 
     if is_custom(model):
@@ -246,7 +274,8 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                           toolsets=read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
                           cancel_event=cancel_event, native_tools=native_mode,
-                          fallback_model=fallback_model, usage_limits=usage_limits)
+                          fallback_model=fallback_model, usage_limits=usage_limits,
+                          event_handler=event_handler)
     available: dict[str, MCPServerDef] = getattr(ctx, "mcp_servers", None) or {}
     missing = [n for n in wanted if n not in available]
     if missing:
@@ -262,7 +291,7 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                                     deps=deps,
                                     message_history=history, history_sink=history,
                                     cancel_event=cancel_event, fallback_model=fallback_model,
-                                    usage_limits=usage_limits)
+                                    usage_limits=usage_limits, event_handler=event_handler)
     except MCPUnavailable as exc:
         _warn(ctx, f"mcp unavailable, continuing without tools: {exc}")
         return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
@@ -270,4 +299,5 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                           toolsets=read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
                           cancel_event=cancel_event, native_tools=native_mode,
-                          fallback_model=fallback_model, usage_limits=usage_limits)
+                          fallback_model=fallback_model, usage_limits=usage_limits,
+                          event_handler=event_handler)

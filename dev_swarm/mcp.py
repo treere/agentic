@@ -67,7 +67,7 @@ def run_with_mcp_servers(output_type: type, system: str, prompt: str, model: str
                          extra_toolsets: list | None = None, deps=None,
                          message_history: list | None = None, history_sink: list | None = None,
                          cancel_event=None, fallback_model: str | None = None,
-                         usage_limits=None):
+                         usage_limits=None, event_handler=None):
     """Run one pydantic-ai agent call with MCP toolsets attached (async)."""
     import asyncio
 
@@ -83,7 +83,7 @@ def run_with_mcp_servers(output_type: type, system: str, prompt: str, model: str
             agent = build_agent(output_type, system, model, toolsets=toolsets,
                                 session_id=session_id,
                                 deps_type=type(deps) if deps is not None else None,
-                                fallback_model=fallback_model)
+                                fallback_model=fallback_model, event_handler=event_handler)
         except ImportError as exc:
             raise MCPUnavailable(f"pydantic-ai is not installed ({exc})")
         with cancellation_bridge(cancel_event) as token:

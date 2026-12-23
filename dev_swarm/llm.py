@@ -55,8 +55,8 @@ class ModelConfigError(ValueError):
     """Explicit model misconfiguration: always loud, never silent fallback."""
 
 
-def is_custom(model: str | None) -> bool:
-    return bool(model) and model.startswith(CUSTOM_PREFIXES)
+def is_custom(model) -> bool:
+    return isinstance(model, str) and model.startswith(CUSTOM_PREFIXES)
 
 
 def strip_prefix(model: str) -> str:
@@ -188,8 +188,16 @@ def _resilience_capabilities(fallback_model: str | None) -> list:
 
 def build_agent(output_type: type, system: str, model: str, toolsets: list | None = None,
                 session_id: str | None = None, deps_type: type | None = None,
-                fallback_model: str | None = None):
+                fallback_model: str | None = None, event_handler=None):
     """Build a pydantic-ai agent for *model* (custom endpoint or stock string)."""
+    caps = _resilience_capabilities(fallback_model)
+    if event_handler is not None:
+        try:
+            from pydantic_ai.capabilities import ProcessEventStream
+
+            caps.append(ProcessEventStream(event_handler))
+        except Exception:
+            pass
     if not is_custom(model):
         from pydantic_ai import Agent  # type: ignore
 
@@ -198,7 +206,7 @@ def build_agent(output_type: type, system: str, model: str, toolsets: list | Non
         extra = {"deps_type": deps_type} if deps_type is not None else {}
         return Agent(model, output_type=output_type, system_prompt=system,  # type: ignore[arg-type]
                      toolsets=toolsets or [], model_settings={"timeout": _llm_timeout()},
-                     capabilities=_resilience_capabilities(fallback_model), **extra)
+                     capabilities=caps, **extra)
     base_url = _base_url()
     if not base_url:
         raise ModelConfigError(
@@ -239,4 +247,4 @@ def build_agent(output_type: type, system: str, model: str, toolsets: list | Non
     extra = {"deps_type": deps_type} if deps_type is not None else {}
     return Agent(instance, output_type=output_type, system_prompt=system,  # type: ignore[arg-type]
                  toolsets=toolsets or [], model_settings=settings,
-                 capabilities=_resilience_capabilities(fallback_model), **extra)
+                 capabilities=caps, **extra)
