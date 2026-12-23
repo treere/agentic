@@ -36,6 +36,9 @@ class AgentContext:
     token_usage: list[tuple[int, int]] = field(default_factory=list)
     message_history: list = field(default_factory=list)  # per-agent conversation, harvested in place
     memory_store: object | None = None  # RunStore when a memory layer is bound to the run
+    risk: str = "unknown"  # assessed risk from the most recent review in this run
+    auto_merge_below: str = "off"  # project auto-merge threshold ("" = off)
+    base_branch: str = ""  # effective base branch for auto-merge targeting
 
 
 def _warn(ctx: AgentContext, message: str) -> None:

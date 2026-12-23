@@ -13,7 +13,7 @@ import tomllib
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from .models import TASK_KINDS
+from .models import RISK_LEVELS, TASK_KINDS
 
 TOOL_VOCABULARY = ("read", "write", "command", "git_read", "git_write")
 ROLES = ("planner", "coder", "tester", "reviewer", "integrator")
@@ -120,12 +120,13 @@ def _parse_when(expr: str):
     except SyntaxError as exc:
         raise ValueError(f"invalid when expression {expr!r}: {exc.msg}") from exc
 
-    def check_literals(values: list) -> None:
+    def check_literals(values: list, var: str) -> None:
+        allowed = TASK_KINDS if var == "kind" else (*RISK_LEVELS, "unknown")
         for v in values:
-            if v not in TASK_KINDS:
+            if v not in allowed:
                 raise ValueError(
-                    f"invalid when expression {expr!r}: unknown task kind {v!r} "
-                    f"(expected one of {', '.join(TASK_KINDS)})")
+                    f"invalid when expression {expr!r}: unknown {var} {v!r} "
+                    f"(expected one of {', '.join(allowed)})")
 
     def walk(node) -> None:
         if isinstance(node, ast.Expression):
@@ -136,13 +137,14 @@ def _parse_when(expr: str):
         elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             walk(node.operand)
         elif isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
-            if not (isinstance(node.left, ast.Name) and node.left.id == "kind"):
-                raise ValueError(f"invalid when expression {expr!r}: left side must be 'kind'")
+            if not (isinstance(node.left, ast.Name) and node.left.id in ("kind", "risk")):
+                raise ValueError(f"invalid when expression {expr!r}: left side must be 'kind' or 'risk'")
+            var = node.left.id
             op, comp = node.ops[0], node.comparators[0]
             if isinstance(op, (ast.Eq, ast.NotEq)):
                 if not (isinstance(comp, ast.Constant) and isinstance(comp.value, str)):
                     raise ValueError(f"invalid when expression {expr!r}: compare against a string literal")
-                check_literals([comp.value])
+                check_literals([comp.value], var)
             elif isinstance(op, (ast.In, ast.NotIn)):
                 if not isinstance(comp, (ast.List, ast.Tuple)):
                     raise ValueError(f"invalid when expression {expr!r}: 'in' needs a list of kinds")
@@ -151,7 +153,7 @@ def _parse_when(expr: str):
                     if not (isinstance(elt, ast.Constant) and isinstance(elt.value, str)):
                         raise ValueError(f"invalid when expression {expr!r}: list items must be string literals")
                     values.append(elt.value)
-                check_literals(values)
+                check_literals(values, var)
             else:
                 raise ValueError(f"invalid when expression {expr!r}: unsupported operator")
         else:
@@ -161,8 +163,8 @@ def _parse_when(expr: str):
     return tree
 
 
-def eval_when(expr: str, kind: str) -> bool:
-    """Evaluate a previously validated `when` expression for *kind*."""
+def eval_when(expr: str, kind: str, risk: str = "unknown") -> bool:
+    """Evaluate a previously validated `when`/`gate_if` expression."""
     import ast
 
     tree = _parse_when(expr)
@@ -177,12 +179,13 @@ def eval_when(expr: str, kind: str) -> bool:
             return not ev(node.operand)
         comp = node.comparators[0]
         op = node.ops[0]
+        value = kind if node.left.id == "kind" else risk
         if isinstance(op, ast.Eq):
-            return kind == comp.value
+            return value == comp.value
         if isinstance(op, ast.NotEq):
-            return kind != comp.value
+            return value != comp.value
         values = [elt.value for elt in comp.elts]
-        return kind in values if isinstance(op, ast.In) else kind not in values
+        return value in values if isinstance(op, ast.In) else value not in values
 
     return ev(tree)
 
@@ -203,8 +206,9 @@ class StepDef(BaseModel):
     gate_timeout: float = Field(default=0.0, ge=0)  # seconds; 0 = wait forever
     gate_on_timeout: Literal["abort", "approve"] = "abort"
     when: str = ""  # condition over task kind; "" = always run
+    gate_if: str = ""  # conditional gate expression over kind/risk; "" = not conditional
 
-    @field_validator("when")
+    @field_validator("when", "gate_if")
     @classmethod
     def _valid_when(cls, v: str) -> str:
         if v and v.strip():
@@ -234,6 +238,9 @@ class DoneWhen(BaseModel):
 
 class ProjectConfig(BaseModel):
     """Per-project execution preferences declared in the pipeline TOML."""
+
+    auto_merge_below: Literal["off", "low", "medium", "high"] = "off"
+
 
     worktree_supported: bool = True
     worktree_default: bool = False

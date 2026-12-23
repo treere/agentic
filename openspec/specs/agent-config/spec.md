@@ -81,3 +81,10 @@ Agent definitions SHALL accept `fallback_model` (model string, optional). When s
 - **WHEN** no fallback_model is set and the primary fails transiently
 - **THEN** same-model retries apply (RetryOnModelErrors) before giving up
 
+### Requirement: Integrator merge eligibility inputs
+The integrator SHALL receive the run's assessed risk and the project auto-merge threshold/base branch via its context, and SHALL treat unknown risk as ineligible.
+
+#### Scenario: Unknown risk never merges
+- **WHEN** integrate runs without a preceding review (risk unknown) and auto_merge_below is set
+- **THEN** no merge occurs and the task branch is left as today
+

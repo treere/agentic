@@ -22,7 +22,8 @@ from .models import (
     RunResult,
     TestReport,
 )
-from .events import (ApprovalEvent, BudgetWarningEvent, ClassifiedEvent, RetryEvent,
+from .events import (ApprovalEvent, BudgetWarningEvent, ClassifiedEvent, RiskAssessedEvent,
+                       RetryEvent,
                        StepEvent, StepSkippedEvent)
 from .observability import event, redact, span
 from pydantic_ai import UsageLimitExceeded
@@ -98,6 +99,7 @@ class _RunContext:
     kind: str = "feature"  # classified task kind driving `when` routing
     histories: dict[str, list] = field(default_factory=dict)  # per-agent message histories
     failure_fingerprints: dict[str, str] = field(default_factory=dict)  # step -> last failure fingerprint
+    risk: str = "unknown"  # assessed by reviewer; "unknown" until then
 
 
 def _trim_history(hist: list, max_turns: int = 20) -> None:
@@ -309,6 +311,10 @@ def _run_agent_step(
             return StepOutcome(ok=False, feedback=f"reviewer crashed: {exc}", fail_prefix=prefix)
         run_ctx.verdict = verdict
         result.review = verdict
+        run_ctx.risk = verdict.risk
+        event(ctx.run_id, "risk_assessed",
+              **RiskAssessedEvent(risk=verdict.risk, reason=verdict.risk_reason or "",
+                                  signals=verdict.risk_signals).model_dump(exclude_none=True))
         detail = verdict.comments + ("\nRequested changes:\n- " + "\n- ".join(verdict.requested_changes) if verdict.requested_changes else "")
         if verdict.approved:
             _attempt(run_ctx, step_name, role, True, "review approved", detail)
@@ -582,7 +588,7 @@ def run_pipeline(
                                              task_kind=run_ctx.kind).model_dump(exclude_none=True))
                     idx += 1
                     continue
-                if step.gate:
+                if step.gate or (step.gate_if and eval_when(step.gate_if, run_ctx.kind, run_ctx.risk)):
                     event(result.run_id, "approval_requested", **ApprovalEvent(step=step.name).model_dump(exclude_none=True))
                     if approval_waiter is None:
                         msg = (f"approval gate at step {step.name!r} has no approver "
@@ -619,7 +625,9 @@ def run_pipeline(
                                    extra_context=recent_command_context(run_ctx),
                                    memory_digest=run_ctx.memory_digest,
                                    message_history=_hist,
-                                   memory_store=store)
+                                   memory_store=store, risk=run_ctx.risk,
+                                   auto_merge_below=pipeline.project.auto_merge_below,
+                                   base_branch=eff_base)
                 go(_step_phase(step, pipeline))
                 _t0 = time.monotonic()
                 _usage0 = len(getattr(ctx, "token_usage", None) or [])

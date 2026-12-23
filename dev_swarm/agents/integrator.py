@@ -12,6 +12,7 @@ def integrate(ctx: AgentContext) -> IntegrationResult:
     with span("agent.integrator", run_id=ctx.run_id):
         branch = tools_git.task_branch_name(ctx.run_id, ctx.task)
         try:
+            starting_branch = tools_git.current_branch(ctx.ws)
             existed = tools_git.branch_exists(ctx.ws, branch)
             tools_git.create_branch(ctx.ws, branch)
             message = f"agent({ctx.run_id}): {ctx.task.strip()[:72]}"
@@ -37,6 +38,20 @@ def integrate(ctx: AgentContext) -> IntegrationResult:
                 base_commit = head_before
             pushed = False
             pr_url = ""
+            merge = _maybe_auto_merge(ctx, branch, starting_branch)
+            if merge is not None:
+                merge_commit, merged_into = merge
+                if ctx.config.allow_push:
+                    if merged_into in tools_git.DEFAULT_BRANCHES:
+                        _warn(ctx, f"auto-merged into {merged_into} locally; "
+                                   "pushing a default branch is refused")
+                    else:
+                        tools_git.push(ctx.ws, merged_into, allow_push=True)
+                        pushed = True
+                return IntegrationResult(committed=True, branch=branch, commit=commit,
+                                         base_commit=base_commit, merged=True,
+                                         merged_into=merged_into, merge_commit=merge_commit,
+                                         pushed=pushed, pr_url="")
             if ctx.config.allow_push:
                 tools_git.push(ctx.ws, branch, allow_push=True)
                 pushed = True
@@ -46,6 +61,35 @@ def integrate(ctx: AgentContext) -> IntegrationResult:
                                      base_commit=base_commit, pushed=pushed, pr_url=pr_url)
         except Exception as exc:
             return IntegrationResult(committed=False, branch=branch, error=str(exc))
+
+
+_RISK_ORDER = {"low": 0, "medium": 1, "high": 2}
+
+
+def _maybe_auto_merge(ctx: AgentContext, branch: str,
+                      starting_branch: str) -> tuple[str, str] | None:
+    """Merge the task branch into its base when project policy allows.
+
+    Returns (merge_commit, merged_into) or None when not eligible:
+    policy off, risk unknown, risk above threshold, or the target would
+    be an implicitly-assumed default branch. Merge errors raise (the
+    caller fails integration with the branch preserved).
+    """
+    threshold = getattr(ctx, "auto_merge_below", "off") or "off"
+    risk = getattr(ctx, "risk", "unknown")
+    if threshold == "off" or risk not in _RISK_ORDER:
+        return None
+    if _RISK_ORDER[risk] > _RISK_ORDER[threshold]:
+        return None
+    eff_base = (getattr(ctx, "base_branch", "") or "").strip()
+    into = eff_base or starting_branch
+    if not eff_base and into in tools_git.DEFAULT_BRANCHES:
+        return None  # never auto-merge into an assumed main/master
+    if into == branch:
+        return None
+    message = f"Merge {branch} (dev-swarm run {ctx.run_id})"
+    commit = tools_git.merge_branch(ctx.ws, branch, into, message)
+    return commit, into
 
 
 def _maybe_open_pr(ctx: AgentContext, branch: str, title: str, pushed: bool) -> tuple[str, bool]:

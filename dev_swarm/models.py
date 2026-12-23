@@ -23,6 +23,8 @@ class Phase(str, Enum):
 
 TASK_KINDS = ("bugfix", "feature", "refactor", "docs", "chore")
 
+RISK_LEVELS = ("low", "medium", "high")  # ordered low < medium < high
+
 
 class RunConfig(BaseModel):
     """Operator-controlled knobs. Push defaults to OFF (safe-by-default)."""
@@ -69,6 +71,9 @@ class ReviewVerdict(BaseModel):
     approved: bool
     comments: str = ""
     requested_changes: list[str] = Field(default_factory=list)
+    risk: Literal["low", "medium", "high"] = "low"
+    risk_reason: str = ""
+    risk_signals: list[str] = Field(default_factory=list)
 
 
 class IntegrationResult(BaseModel):
@@ -76,6 +81,9 @@ class IntegrationResult(BaseModel):
     branch: str = ""
     commit: str = ""
     base_commit: str = ""  # tip the branch started from (for accurate diffs)
+    merged: bool = False
+    merged_into: str = ""
+    merge_commit: str = ""
     pushed: bool = False
     pr_url: str = ""
     error: str = ""

@@ -73,3 +73,10 @@ When a pipeline name is requested, resolution SHALL look for `.devswarm/pipeline
 - **WHEN** a name contains separators or dots
 - **THEN** it is rejected before any file access
 
+### Requirement: gate_if and auto_merge_below configuration
+Steps SHALL accept `gate_if` (expression over kind/risk, validated like `when`). `[project]` SHALL accept `auto_merge_below` (`off|low|medium|high`, default `off`).
+
+#### Scenario: Invalid gate_if rejected at load
+- **WHEN** a pipeline declares `gate_if = 'risk == "extreme"'`
+- **THEN** config loading fails naming the unknown risk literal
+

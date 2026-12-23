@@ -286,6 +286,7 @@ async function showRun(runId, follow) {
         <dt>workspace</dt>${wsCell}
         <dt>pipeline</dt><dd class="mono">${esc(r.pipeline_source || "default")}</dd>
         <dt>kind</dt><dd class="mono">${esc(r.plan?.kind || "—")}</dd>
+        <dt>risk</dt><dd class="mono" title="${esc(r.review?.risk_reason || "")}">${esc(r.review?.risk || "—")}</dd>
         <dt>age / took</dt><dd>${timeago(r.created_at)} / ${duration(r.created_at, r.finished_at)} (${r.iterations} iters)</dd>
         ${r.integration?.branch ? `<dt>branch</dt><dd class="mono">${esc(r.integration.branch)} @ ${esc((r.integration.commit || "").slice(0, 12))} pushed=${r.integration.pushed}${r.integration.pr_url ? ` · <a href="${esc(r.integration.pr_url)}" target="_blank" rel="noopener">PR</a>` : ""} <button class="copy" id="copyBranch">⧉</button></dd>` : ""}
         ${r.error ? `<dt>error</dt><dd class="error">${esc(r.error.slice(0, 400))}</dd>` : ""}

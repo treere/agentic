@@ -119,6 +119,43 @@ def create_pr(ws: Workspace, branch: str, title: str, body: str = "") -> str:
         return (proc.stdout or "").strip().splitlines()[-1] if proc.stdout.strip() else ""
 
 
+def diff_numstat(ws: Workspace) -> list[tuple[str, int, int]]:
+    """(path, added, deleted) per file for the working tree vs HEAD."""
+    proc = _git(ws, "diff", "--numstat", "HEAD")
+    if proc.returncode != 0:
+        proc = _git(ws, "diff", "--numstat")
+    out: list[tuple[str, int, int]] = []
+    if proc.returncode != 0:
+        return out
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            continue
+        added = int(parts[0]) if parts[0].isdigit() else 0
+        deleted = int(parts[1]) if parts[1].isdigit() else 0
+        out.append((parts[2], added, deleted))
+    return out
+
+
+def merge_branch(ws: Workspace, branch: str, into: str, message: str) -> str:
+    """Merge *branch* into *into* (ff-only, else no-ff merge commit).
+
+    Requires a clean tree. On conflict the merge is aborted and a
+    RuntimeError raised, leaving the branch untouched. Returns the
+    resulting HEAD commit.
+    """
+    if status(ws):
+        raise RuntimeError("cannot auto-merge: workspace has uncommitted changes")
+    checkout_branch(ws, into)
+    proc = _git(ws, "merge", "--ff-only", branch)
+    if proc.returncode != 0:
+        proc = _git(ws, "merge", "--no-ff", "-m", message, branch)
+        if proc.returncode != 0:
+            _git(ws, "merge", "--abort")
+            raise RuntimeError((proc.stderr or proc.stdout).strip()[:500] or "merge conflict")
+    return _git(ws, "rev-parse", "HEAD").stdout.strip()
+
+
 def branch_exists(ws: Workspace, name: str) -> bool:
     return _git(ws, "rev-parse", "--verify", f"refs/heads/{name}").returncode == 0
 

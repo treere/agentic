@@ -8,7 +8,7 @@ keys while field names/types are checked at production time.
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class StepEvent(BaseModel):
@@ -46,3 +46,9 @@ class RetryEvent(BaseModel):
 
 class BudgetWarningEvent(BaseModel):
     reason: str
+
+
+class RiskAssessedEvent(BaseModel):
+    risk: str
+    reason: str = ""
+    signals: list[str] = Field(default_factory=list)
