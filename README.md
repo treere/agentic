@@ -461,6 +461,17 @@ hosts; use stdio whenever a client can launch the process itself.
   and push is off unless `--push` is given.
 - Secrets are redacted from traces/logs.
 
+## Eval smoke tests
+
+`tests/test_eval_smoke.py` drives the real pipeline end-to-end with a
+scripted model (tool-reading coder, risk-gate ordering, memory recall)
+— deterministic and offline. An opt-in live variant exercises the
+configured model against a scratch repo:
+
+```bash
+DEV_SWARM_EVAL_LIVE=1 pytest tests/test_eval_smoke.py  # needs model credentials in env or DEV_SWARM_EVAL_ENV_FILE
+```
+
 ## Layout
 
 - `dev_swarm/models.py` — typed contracts
