@@ -1,7 +1,7 @@
 /* dev-swarm dashboard. Vanilla JS, no dependencies. API: GET /runs, /runs/:id, /runs/:id/events, /runs/:id/diff, POST /runs, /runs/:id/retry, DELETE /runs/:id. */
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const KINDS = ["submitted", "phase", "tool_call", "tool_result", "approval_requested", "approval_granted", "approval_rejected", "approval_timeout", "retry", "failed", "done", "cancelled", "interrupted", "result"];
+const KINDS = ["submitted", "phase", "step", "step_skipped", "classified", "risk_assessed", "memory_recalled", "budget_warning", "tool_call", "tool_result", "approval_requested", "approval_granted", "approval_rejected", "approval_timeout", "cleanup", "cleanup_failed", "worktree_cleanup_failed", "retry", "failed", "done", "cancelled", "interrupted", "result"];
 // Optional API token (password-protected LAN deploys): ?token=... on first
 // load is stored once; APIs send it as a header, EventSource as a query.
 const swarmToken = (() => {
@@ -196,7 +196,7 @@ function paintRuns() {
       <td><span class="pill ${r.outcome}">${r.outcome}${r.outcome === "QUEUED" && r.queue_position ? " #" + r.queue_position : ""}</span></td>
       <td class="mono">${esc(r.phase)}</td><td>${r.iterations}</td>
       <td class="muted" title="${esc(r.created_at || "")}">${timeago(r.created_at)}</td>
-      <td class="muted">${duration(r.created_at, r.finished_at)}</td></tr>`).join("") + `</tbody></table>`;
+      <td class="muted">${duration(r.started_at || r.created_at, r.finished_at)}</td></tr>`).join("") + `</tbody></table>`;
   body.querySelectorAll("tr[data-run]").forEach((tr) => (tr.onclick = (e) => {
     if (e.target.closest("button")) return;
     location.hash = `#/runs/${tr.dataset.run}`;
@@ -371,7 +371,7 @@ async function showRun(runId, follow) {
         <dt>pipeline</dt><dd class="mono">${esc(r.pipeline_source || "default")}</dd>
         <dt>kind</dt><dd class="mono">${esc(r.plan?.kind || "—")}</dd>
         <dt>risk</dt><dd class="mono" title="${esc(r.review?.risk_reason || "")}">${esc(r.review?.risk || "—")}</dd>
-        <dt>age / took</dt><dd>${timeago(r.created_at)} / ${duration(r.created_at, r.finished_at)} (${r.iterations} iters)</dd>
+        <dt>age / took</dt><dd>${timeago(r.created_at)} / ${duration(r.started_at || r.created_at, r.finished_at)} (${r.iterations} iters)${r.started_at && r.started_at !== r.created_at ? ` · queued ${duration(r.created_at, r.started_at)}` : ""}</dd>
         ${r.integration?.branch ? `<dt>branch</dt><dd class="mono">${esc(r.integration.branch)} @ ${esc((r.integration.commit || "").slice(0, 12))} pushed=${r.integration.pushed}${r.integration.pr_url ? ` · <a href="${esc(r.integration.pr_url)}" target="_blank" rel="noopener">PR</a>` : ""} <button class="copy" id="copyBranch">⧉</button></dd>` : ""}
         ${r.error ? `<dt>error</dt><dd class="error">${esc(r.error.slice(0, 400))}</dd>` : ""}
       </dl>
@@ -421,6 +421,8 @@ async function showRun(runId, follow) {
   const xb = $("#exportBtn");
   if (xb) xb.onclick = () => downloadExport(runId);
   view.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { state.tab = b.dataset.tab; renderTab(r); }));
+  state.currentRun = r;
+  if (term) await loadEventsOnce(runId);
   renderTab(r);
   if (follow) followRun(runId, !term);
 }
@@ -454,7 +456,7 @@ function renderTab(r) {
       ${(r.warnings || []).length ? `<div class="card"><h2>Warnings</h2>${r.warnings.map((w) => `<p>⚠ ${esc(w)}</p>`).join("")}</div>` : ""}`;
     paintSteps(runId);
   } else if (state.tab === "events") {
-    const kinds = [...new Set((state.events[runId] || []).map((e) => e.kind))];
+    const kinds = [...new Set([...(state.events[runId] || []).map((e) => e.kind), ...KINDS])];
     box.innerHTML = `<p class="row"><label class="muted">kind <select id="kindF">
         <option value="ALL">all</option>${kinds.map((k) => `<option${state.kindFilter === k ? " selected" : ""}>${esc(k)}</option>`).join("")}</select></label>
       <label class="muted"><input type="checkbox" id="autoS" ${state.autoscroll ? "checked" : ""}> autoscroll</label></p>
@@ -539,6 +541,48 @@ function paintEvents(runId) {
   if (state.autoscroll) box.scrollTop = box.scrollHeight;
 }
 
+/* ---------- historical events replay (terminal runs) ---------- */
+async function loadEventsOnce(runId) {
+  if (!runId) return;
+  if (!state.eventsLoadedRuns) state.eventsLoadedRuns = new Set();
+  if (state.eventsLoadedRuns.has(runId)) return;
+  state.eventsLoadedRuns.add(runId);
+  if (!state.events[runId]) state.events[runId] = [];
+  try {
+    const resp = await fetch(withToken(`/runs/${runId}/events`));
+    if (!resp.ok || !resp.body) throw new Error("events unavailable");
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    const seenIds = new Set((state.events[runId] || []).map((e) => e.id).filter((x) => x != null));
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      buf += dec.decode(value || new Uint8Array(), { stream: !done });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
+        let evKind = "", data = "", evId = null;
+        for (const line of chunk.split("\n")) {
+          if (line.startsWith("event: ")) evKind = line.slice(7).trim();
+          else if (line.startsWith("data: ")) data += line.slice(6);
+          else if (line.startsWith("id: ")) { const n = Number(line.slice(4).trim()); if (!Number.isNaN(n)) evId = n; }
+        }
+        if (!evKind || evKind === "done") continue;
+        if (evId != null && seenIds.has(evId)) continue;
+        try { data = JSON.parse(data); } catch { /* raw */ }
+        if (evId != null) seenIds.add(evId);
+        state.events[runId].push({ kind: evKind, data, id: evId });
+      }
+      if (done) break;
+    }
+    try { await reader.cancel(); } catch { /* already closed */ }
+  } catch (e) {
+    state.eventsLoadedRuns.delete(runId);  // allow a retry on the next visit
+    return;
+  }
+  if (state.runId === runId && state.currentRun) renderTab(state.currentRun);
+}
+
 /* ---------- live follow ---------- */
 function stopFollow() {
   if (state.source) { state.source.close(); state.source = null; }
@@ -548,19 +592,20 @@ function stopFollow() {
 }
 function followRun(runId, live) {
   stopFollow();
-  if (!live) return;  // terminal run: render once, no stream, no polling
+  if (!live) { loadEventsOnce(runId); return; }  // terminal run: replay stored events once
   if (!state.events[runId]) state.events[runId] = [];
   try {
     const es = new EventSource(withToken(`/runs/${runId}/events`));
     state.source = es;
-    const push = (kind, data) => {
+    const push = (kind, data, lastEventId) => {
       try { data = JSON.parse(data); } catch { /* keep raw */ }
-      state.events[runId].push({ kind, data });
+      const n = Number(lastEventId);
+      state.events[runId].push({ kind, data, id: lastEventId && !Number.isNaN(n) ? n : null });
       if (state.runId !== runId) return;
       if (state.tab === "events") paintEvents(runId);
       if (state.tab === "overview") paintSteps(runId);
     };
-    KINDS.forEach((k) => es.addEventListener(k, (e) => push(k, e.data)));
+    KINDS.forEach((k) => es.addEventListener(k, (e) => push(k, e.data, e.lastEventId)));
     es.addEventListener("done", () => { stopFollow(); if (state.runId === runId) showRun(runId, false); });
     es.onerror = () => { if (es.readyState === 2) showRun(runId, false); };
   } catch {

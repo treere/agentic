@@ -32,11 +32,22 @@ def compute_stats(store: RunStore, workspace_like: str | None = None,
     term = [r for r in rows if r["outcome"] not in ("RUNNING", "QUEUED")]
     done = by_outcome.get("DONE", 0)
     durs: list[float] = []
-    for r in term:
+    queue_waits: list[float] = []
+    for r in rows:
         try:
-            a, b = r.get("created_at"), r.get("finished_at")
-            if a and b:
-                durs.append((datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds())
+            created = datetime.fromisoformat(r["created_at"]) if r.get("created_at") else None
+            started = datetime.fromisoformat(r["started_at"]) if r.get("started_at") else created
+            finished = datetime.fromisoformat(r["finished_at"]) if r.get("finished_at") else None
+            # Guard against incoherent legacy/fixture timestamps: a start
+            # outside [created, finished] cannot be a real execution start.
+            if started is not None and created is not None and started < created:
+                started = created
+            if started is not None and finished is not None and started > finished:
+                started = created
+            if r["outcome"] not in ("RUNNING", "QUEUED") and finished and started:
+                durs.append((finished - started).total_seconds())
+            if created and r.get("started_at") and started and started >= created:
+                queue_waits.append((started - created).total_seconds())
         except Exception:
             pass
     fails: Counter[str] = Counter()
@@ -61,6 +72,8 @@ def compute_stats(store: RunStore, workspace_like: str | None = None,
         "success_rate": (done / len(term)) if term else None,
         "avg_iterations": (sum(r["iterations"] for r in term) / len(term)) if term else None,
         "avg_duration_s": (sum(durs) / len(durs)) if durs else None,
+        "avg_queue_wait_s": (sum(queue_waits) / len(queue_waits)) if queue_waits else None,
+        "queue_waits_n": len(queue_waits),
         "durations_n": len(durs),
         "top_failing_steps": [{"step": s, "count": n} for s, n in fails.most_common(5)],
         "tokens": {

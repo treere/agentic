@@ -351,7 +351,8 @@ class Executor:
                             break
                     if params is None:
                         self._cond.wait(timeout=0.5)
-            self.store.update_run(params["run_id"], {"outcome": "RUNNING", "phase": "plan"})
+            self.store.update_run(params["run_id"], {"outcome": "RUNNING", "phase": "plan",
+                                  "started_at": datetime.now(timezone.utc).isoformat()})
             try:
                 self._run(params)
             finally:

@@ -65,6 +65,7 @@ def present_summary(row: dict[str, Any]) -> dict[str, Any]:
         "project_id": project_id(row["workspace_dir"]) if row.get("workspace_dir") else None,
         "outcome": row["outcome"], "phase": row["phase"], "iterations": row["iterations"],
         "error": row["error"], "created_at": row["created_at"], "finished_at": row["finished_at"],
+        "started_at": row.get("started_at"),
     }
 
 

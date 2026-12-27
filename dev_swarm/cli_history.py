@@ -60,6 +60,8 @@ def _cmd_history(args) -> int:
         print(f"task: {rec['task']}")
         print(f"workspace: {rec['workspace_dir']}  pipeline: {rec.get('pipeline_source') or 'default'}")
         print(f"created: {_short(rec['created_at'])}  finished: {_short(rec.get('finished_at')) or '—'}")
+        if rec.get('started_at'):
+            print(f"started: {_short(rec['started_at'])}")
         _integ = rec.get("integration") or {}
         if _integ.get("branch"):
             print(f"branch: {_integ['branch']} commit: {(_integ.get('commit') or '')[:12]}")
@@ -191,6 +193,8 @@ def _cmd_stats(args) -> int:
         print(f"success rate: {s['success_rate']:.0%}  avg iterations: {s['avg_iterations']:.1f}")
     if s["durations_n"]:
         print(f"avg duration: {s['avg_duration_s']:.0f}s over {s['durations_n']} finished runs")
+    if s.get("avg_queue_wait_s") is not None:
+        print(f"avg queue wait: {s['avg_queue_wait_s']:.0f}s over {s.get('queue_waits_n', 0)} started runs")
     if s["top_failing_steps"]:
         print("top failing steps: " + ", ".join(f"{x['step']}×{x['count']}" for x in s["top_failing_steps"]))
     tok = s["tokens"]

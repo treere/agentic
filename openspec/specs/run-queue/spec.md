@@ -64,3 +64,11 @@ A queued run MAY be promoted to the head of its own workspace's queue (behind an
 - **WHEN** an operator promotes the third queued run for a workspace
 - **THEN** it becomes next to start for that workspace, ahead of the other two
 
+
+
+### Requirement: Execution duration excludes queue wait
+Runs SHALL record `started_at` when execution begins (QUEUED -> RUNNING transition). Displayed/aggregated execution durations SHALL be computed from `started_at` (falling back to `created_at` for legacy rows), while age continues to measure from submission. Queue wait (started_at - created_at) SHALL be derivable from the same fields.
+
+#### Scenario: Queued run latency split
+- **WHEN** a run waits 60s in queue then executes for 10s
+- **THEN** its reported execution duration is 10s, not 70s, and the queue wait is visible separately
