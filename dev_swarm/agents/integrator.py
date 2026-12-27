@@ -13,6 +13,8 @@ def integrate(ctx: AgentContext) -> IntegrationResult:
         branch = tools_git.task_branch_name(ctx.run_id, ctx.task)
         try:
             starting_branch = tools_git.current_branch(ctx.ws)
+            if getattr(ctx, "commit_to_base", False):
+                return _integrate_direct(ctx, starting_branch)
             existed = tools_git.branch_exists(ctx.ws, branch)
             tools_git.create_branch(ctx.ws, branch)
             message = f"agent({ctx.run_id}): {ctx.task.strip()[:72]}"
@@ -61,6 +63,45 @@ def integrate(ctx: AgentContext) -> IntegrationResult:
                                      base_commit=base_commit, pushed=pushed, pr_url=pr_url)
         except Exception as exc:
             return IntegrationResult(committed=False, branch=branch, error=str(exc))
+
+
+def _integrate_direct(ctx: AgentContext, starting_branch: str) -> IntegrationResult:
+    """commit_to_base policy: commit on the current branch, never switch/create branches.
+
+    Idempotent across integrate retries: a clean tree whose HEAD is this
+    run's `agent(<run-id>): …` commit reuses that commit. Push targets the
+    current branch only when it is not a default branch (warned+skipped
+    otherwise); PR creation is skipped with a warning.
+    """
+    message = f"agent({ctx.run_id}): {ctx.task.strip()[:72]}"
+    if not starting_branch or starting_branch == "HEAD":
+        return IntegrationResult(committed=False, branch=starting_branch,
+                                 error="commit_to_base requires a named current branch")
+    head_before = tools_git.head_commit(ctx.ws)
+    if not tools_git.status(ctx.ws):
+        if tools_git.head_subject(ctx.ws).startswith(f"agent({ctx.run_id}):"):
+            commit = head_before  # retry after a successful direct commit
+        else:
+            return IntegrationResult(committed=False, branch=starting_branch,
+                                     error="nothing to commit")
+    else:
+        commit = tools_git.commit_all(ctx.ws, message)
+    eff_base = (getattr(ctx, "base_branch", "") or "").strip()
+    if starting_branch in tools_git.DEFAULT_BRANCHES and eff_base != starting_branch:
+        _warn(ctx, f"committing directly to default branch {starting_branch!r} "
+                   "(commit_to_base without an explicit base_branch)")
+    pushed = False
+    if ctx.config.allow_push:
+        if starting_branch in tools_git.DEFAULT_BRANCHES:
+            _warn(ctx, f"pushing default branch {starting_branch!r} is refused; "
+                       "the direct commit stays local")
+        else:
+            tools_git.push(ctx.ws, starting_branch, allow_push=True)
+            pushed = True
+    if ctx.config.open_pr:
+        _warn(ctx, "open_pr skipped in commit_to_base mode (no task branch to PR)")
+    return IntegrationResult(committed=True, branch=starting_branch, commit=commit,
+                             base_commit=head_before, pushed=pushed, pr_url="")
 
 
 _RISK_ORDER = {"low": 0, "medium": 1, "high": 2}

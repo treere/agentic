@@ -203,7 +203,7 @@ class Executor:
         model, stall_gate_after. Workspace is immutable. Returns False
         when the run is not pending. Raises ValueError on invalid values.
         """
-        allowed = {"task", "max_iterations", "max_tokens", "command_timeout",
+        allowed = {"task", "max_iterations", "max_tokens", "tool_calls_limit", "command_timeout",
                    "allow_push", "open_pr", "skip_approvals", "task_kind",
                    "pipeline_name", "model", "stall_gate_after"}
         unknown = set(changes) - allowed
@@ -274,6 +274,7 @@ class Executor:
         config = RunConfig(
             max_iterations=stored.get("max_iterations", 3),
             max_tokens=stored.get("max_tokens", 0),
+            tool_calls_limit=stored.get("tool_calls_limit", 100),
             command_timeout=stored.get("command_timeout", 120.0),
             allow_push=stored.get("allow_push", False),
             open_pr=stored.get("open_pr", False),

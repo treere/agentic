@@ -80,3 +80,10 @@ Steps SHALL accept `gate_if` (expression over kind/risk, validated like `when`).
 - **WHEN** a pipeline declares `gate_if = 'risk == "extreme"'`
 - **THEN** config loading fails naming the unknown risk literal
 
+### Requirement: commit_to_base project setting
+`[project]` SHALL accept `commit_to_base` (bool, default false). Effective worktree resolution SHALL reject worktree use when the policy is on.
+
+#### Scenario: Worktree request under direct-commit policy
+- **WHEN** a run requests a worktree in a commit_to_base project
+- **THEN** resolution fails naming the conflict and no run starts
+

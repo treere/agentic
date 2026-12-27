@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import observability
-from .config import PipelineConfig, load_pipeline
+from .config import PipelineConfig, load_pipeline, resolve_pipeline
 from .executor import Executor
 from .models import RunConfig
 from .orchestrator import WorkspaceBusyError
@@ -31,6 +31,7 @@ class SubmitRequest(BaseModel):
     workspace_dir: str = Field(min_length=1)
     max_iterations: int = Field(default=3, ge=0, le=1000)
     max_tokens: int = Field(default=0, ge=0)
+    tool_calls_limit: int = Field(default=100, ge=0, le=100000)
     command_timeout: float = Field(default=120.0, gt=0, le=86400.0)
     allow_push: bool = False
     open_pr: bool = False
@@ -212,6 +213,37 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         if not store.delete_memory(entry_id, proj["path"]):
             raise HTTPException(404, f"unknown memory entry: {entry_id}")
         return {"deleted": entry_id}
+
+    def _redact_obj(value: Any) -> Any:
+        if isinstance(value, str):
+            return observability.redact(value)
+        if isinstance(value, list):
+            return [_redact_obj(v) for v in value]
+        if isinstance(value, dict):
+            return {k: _redact_obj(v) for k, v in value.items()}
+        return value
+
+    @app.get("/projects/{project_id}/config")
+    def project_config(project_id: str, pipeline_name: str = "") -> dict[str, Any]:
+        from .projects import project_component_files
+
+        proj = _find_project(project_id)
+        if pipeline_name:
+            try:
+                cfg, source = resolve_pipeline(None, proj["path"], pipeline_name=pipeline_name)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc))
+        elif pipeline is not None:
+            cfg, source = pipeline, source
+        else:
+            try:
+                cfg, source = resolve_pipeline(None, proj["path"])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc))
+        return {"project_id": project_id, "source": source,
+                "config": _redact_obj(cfg.model_dump(exclude={"warnings"})),
+                "warnings": _redact_obj(list(cfg.warnings)),
+                "files": project_component_files(proj["path"])}
 
     @app.get("/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:

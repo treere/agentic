@@ -177,3 +177,47 @@ def summarize_projects(store: RunStore, roots: list[str],
     with_runs = sorted([x for x in out if x["runs"]], key=lambda x: x["last_at"] or "", reverse=True)
     zero = sorted([x for x in out if not x["runs"]], key=lambda x: (x["name"], x["path"]))
     return with_runs + zero
+
+
+def project_component_files(workspace_dir: str, cap_chars: int = 20000) -> list[dict[str, Any]]:
+    """Config component files of a project (pipeline, prompts, skills, named pipelines).
+
+    Contents are redacted and capped; .env and other non-config files are
+    never included.
+    """
+    from .observability import redact
+
+    root = Path(workspace_dir)
+    candidates: list[Path] = []
+    single = root / "devswarm.toml"
+    if single.is_file():
+        candidates.append(single)
+    devswarm = root / ".devswarm"
+    if devswarm.is_dir():
+        main = devswarm / "pipeline.toml"
+        if main.is_file():
+            candidates.append(main)
+        candidates += sorted((devswarm / "agents").glob("*.md")) if (devswarm / "agents").is_dir() else []
+        skills_dir = devswarm / "skills"
+        if skills_dir.is_dir():
+            candidates += sorted(skills_dir.glob("*/SKILL.md"))
+        pipes = devswarm / "pipelines"
+        if pipes.is_dir():
+            candidates += sorted(pipes.glob("*.toml"))
+    candidates += sorted(root.glob("*.pipeline.toml")) if root.is_dir() else []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for path in candidates:
+        if not path.is_file() or str(path) in seen:
+            continue
+        seen.add(str(path))
+        try:
+            content = path.read_text(encoding="utf-8", errors="ignore")[:cap_chars]
+        except OSError:
+            continue
+        try:
+            rel = str(path.relative_to(root))
+        except ValueError:
+            rel = path.name
+        out.append({"path": rel, "content": redact(content)})
+    return out

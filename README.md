@@ -185,8 +185,15 @@ further, at submit time (UI checkboxes or CLI flags):
 [project]
 worktree_supported = false   # forbid worktrees for this project (422 on request)
 worktree_default = true      # runs default to worktree mode
+commit_to_base = true        # integrate commits directly on the current branch (no task branch; worktrees forbidden)
 base_branch = "main"         # default starting branch (blank = current HEAD)
 ```
+
+`commit_to_base = true` is for single-branch/personal repos: the integrator
+commits on whatever branch is current (no `agent/*` branch is created, no PR
+is opened, and pushing main/master stays refused — the commit lands
+locally). Submit with a clean tree: `commit_all` sweeps in everything
+uncommitted, including changes that were not made by the run.
 
 Submit-time values win over `[project]` defaults; requesting a worktree on a
 project that forbids them is rejected before anything runs.

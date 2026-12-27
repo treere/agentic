@@ -40,6 +40,7 @@ class AgentContext:
     risk: str = "unknown"  # assessed risk from the most recent review in this run
     auto_merge_below: str = "off"  # project auto-merge threshold ("" = off)
     base_branch: str = ""  # effective base branch for auto-merge targeting
+    commit_to_base: bool = False  # project policy: commit directly on current branch
 
 
 def _warn(ctx: AgentContext, message: str) -> None:
@@ -253,7 +254,7 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
 
         usage_limits = UsageLimits(
             total_tokens_limit=getattr(ctx.config, "max_tokens", 0) or None,
-            tool_calls_limit=100)
+            tool_calls_limit=getattr(ctx.config, "tool_calls_limit", 100) or None)
     except Exception:
         usage_limits = None
     native_mode = getattr(agent_def, "native_tools", "auto") or "auto"

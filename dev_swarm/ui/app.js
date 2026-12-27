@@ -239,6 +239,26 @@ async function showProjects() {
   body.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); copyText(b.dataset.copy, b); }));
 }
 
+
+async function loadConfig(projectId, pipelineName = "") {
+  const body = $("#configBody");
+  if (!body) return;
+  try {
+    const data = await api(`/projects/${projectId}/config` + (pipelineName ? `?pipeline_name=${encodeURIComponent(pipelineName)}` : ""));
+    const cfg = data.config || {};
+    const agents = (cfg.agents || []).map((a) => `<div class="row"><span class="mono">${esc(a.name)}</span> (${esc(a.role)}) ${a.model ? `<span class="pill">${esc(a.model)}</span>` : ""} <span class="muted">tools: ${esc((a.tools || []).join(", "))}</span></div>`).join("");
+    const steps = (cfg.steps || []).map((s, i) => `<div class="row"><span class="mono">${i + 1}. ${esc(s.name)}</span> → ${esc(s.uses)}${s.argv ? ` <span class="muted">${esc(JSON.stringify(s.argv))}</span>` : ""}${s.gate ? ' <span class="pill warn">gate</span>' : ""}${s.gate_if ? ` <span class="pill warn">gate_if ${esc(s.gate_if)}</span>` : ""}${s.when ? ` <span class="pill warn">when ${esc(s.when)}</span>` : ""}</div>`).join("");
+    const files = (data.files || []).map((f) => `<details><summary class="mono">${esc(f.path)}</summary><pre class="log">${esc(f.content)}</pre></details>`).join("");
+    body.innerHTML = `<dl class="kv"><dt>source</dt><dd class="mono">${esc(data.source || "")}</dd>
+      <dt>done when</dt><dd class="mono">${esc(JSON.stringify(cfg.done_when || {}))}</dd>
+      <dt>project</dt><dd class="mono">${esc(JSON.stringify(cfg.project || {}))}</dd></dl>
+      <h3>Agents</h3>${agents || '<p class="muted">none (implicit)</p>'}
+      <h3>Steps</h3>${steps}
+      ${(data.warnings || []).map((w) => `<p class="error">⚠ ${esc(w)}</p>`).join("")}
+      <h3>Files</h3>${files || '<p class="muted">none found</p>'}`;
+  } catch (e) { body.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+}
+
 async function loadMemory(projectId) {
   const body = $("#memoryBody");
   if (!body) return;
@@ -284,12 +304,20 @@ async function showProject(id) {
       <div class="actions"><button id="newTaskBtn" class="primary">New task</button></div>
     </div>
     <div class="card"><h2>Memory</h2><div id="memoryBody"><p class="muted">Loading…</p></div></div>
+    <div class="card"><h2>Configuration <select id="configPipeline"><option value="">Default (project pipeline)</option></select></h2><div id="configBody"><p class="muted">Loading…</p></div></div>
         <div class="card" id="queueCard" hidden><h2>Queue</h2><div id="queueBody"></div></div>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Search task or id…" value="${esc(state.q)}">
       ${["ALL", "RUNNING", "DONE", "FAILED", "CANCELLED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}
     </div><div id="runsBody"><p class="muted">Loading…</p></div>`;
   loadMemory(id);
+  loadConfig(id);
+  const cp = $("#configPipeline");
+  if (cp) {
+    cp.innerHTML = `<option value="">Default (project pipeline)</option>` +
+      (proj.pipelines || []).map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    cp.onchange = () => loadConfig(id, cp.value);
+  }
   $("#copyProjPath").onclick = (e) => copyText(proj.path, e.target);
   $("#newTaskBtn").onclick = () => openSubmit(proj);
   $("#q").oninput = (e) => { state.q = e.target.value; paintRuns(); };

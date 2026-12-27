@@ -83,6 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--dir", required=True, help="Target git repository directory.")
     r.add_argument("--max-iterations", type=int, default=3)
     r.add_argument("--timeout", type=float, default=120.0)
+    r.add_argument("--tool-calls-limit", type=int, default=100, help="Per-model-call tool call cap (0 = unlimited).")
     r.add_argument("--push", action="store_true", help="Allow push of the task branch (default: commit only).")
     r.add_argument("--open-pr", action="store_true", help="Open a PR after a successful run (requires --push).")
     r.add_argument("--worktree", action="store_true", help="Run in an isolated git worktree (parallel-safe).")
@@ -103,6 +104,13 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("status", help="Show a recorded run result.")
     s.add_argument("run_id")
     s.add_argument("--store-dir", default=".dev_swarm_runs")
+
+    cf = sub.add_parser("config", help="Show the effective configuration for a workspace.")
+    cf.add_argument("--dir", default=".", help="Workspace directory (default: current directory).")
+    cf.add_argument("--pipeline", dest="pipeline_name", default="",
+                    help="Named pipeline file to inspect instead of the default discovery.")
+    cf.add_argument("--config", default=None, help="Explicit pipeline config file/directory.")
+    cf.add_argument("--raw", action="store_true", help="Also print every component file's contents.")
 
     v = sub.add_parser("serve", help="Start the HTTP service + web UI.")
     v.add_argument("--host", default="127.0.0.1")
@@ -128,6 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--dir", required=True)
     b.add_argument("--server", default="http://127.0.0.1:8765")
     b.add_argument("--max-iterations", type=int, default=3)
+    b.add_argument("--tool-calls-limit", type=int, default=100)
     b.add_argument("--push", action="store_true")
     b.add_argument("--open-pr", action="store_true")
     b.add_argument("--worktree", action="store_true")
@@ -244,6 +253,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
         return 0
+    if args.cmd == "config":
+        return _cmd_config(args)
     if args.cmd == "validate-config":
         from .config import load_pipeline
 
@@ -316,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
         body = json.dumps({
             "task": args.task, "workspace_dir": args.dir,
             "max_iterations": args.max_iterations,
+            "tool_calls_limit": args.tool_calls_limit,
             "allow_push": args.push, "open_pr": args.open_pr, "worktree": args.worktree,
             "skip_approvals": args.skip_approvals,
             "task_kind": args.task_kind,
@@ -415,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = RunConfig(
             max_iterations=args.max_iterations,
+            tool_calls_limit=args.tool_calls_limit,
             command_timeout=args.timeout,
             allow_push=args.push, open_pr=args.open_pr, worktree=args.worktree,
             skip_approvals=args.skip_approvals,
@@ -450,6 +463,74 @@ def main(argv: list[str] | None = None) -> int:
     if res.error:
         print(f"error: {res.error}", file=sys.stderr)
     return 0 if res.outcome == "DONE" else 1
+
+
+def _cmd_config(args) -> int:
+    from .config import resolve_pipeline
+    from .observability import redact
+    from .projects import project_component_files
+
+    ws = Path(args.dir).expanduser()
+    if not ws.is_dir():
+        print(f"invalid workspace: {args.dir} (does not exist)", file=sys.stderr)
+        return 2
+    try:
+        cfg, source = resolve_pipeline(args.config, str(ws), pipeline_name=args.pipeline_name)
+    except (ValueError, OSError) as exc:
+        print(f"invalid config: {exc}", file=sys.stderr)
+        return 1
+    print(f"Configuration for {ws.resolve()}")
+    print(f"Source: {source}")
+    print("\nAgents:")
+    for a in cfg.agents:
+        bits = []
+        if a.model:
+            bits.append(f"model={a.model}")
+        bits.append(f"tools={a.resolved_tools()}")
+        if a.skills:
+            bits.append(f"skills={a.skills}")
+        if a.mcp:
+            bits.append(f"mcp={a.mcp}")
+        if a.native_tools != "auto":
+            bits.append(f"native_tools={a.native_tools}")
+        if a.fallback_model:
+            bits.append(f"fallback={a.fallback_model}")
+        print(f"  {a.name} ({a.role})  " + "  ".join(bits))
+        if a.system_prompt:
+            print(f"    prompt: {redact(a.system_prompt[:160])!r}")
+    print("\nSteps:")
+    for i, s in enumerate(cfg.steps, start=1):
+        extras = []
+        if s.argv:
+            extras.append(f"argv={s.argv}")
+        if s.on_fail != "abort":
+            extras.append(f"on_fail={s.on_fail}")
+        if s.retry_from:
+            extras.append(f"retry_from={s.retry_from}")
+        if s.gate:
+            extras.append("gate")
+        if s.gate_if:
+            extras.append(f"gate_if={s.gate_if!r}")
+        if s.when:
+            extras.append(f"when={s.when!r}")
+        if s.verify:
+            extras.append("verify")
+        print(f"  {i}. {s.name} -> {s.uses}" + (f"  ({'; '.join(extras)})" if extras else ""))
+    print(f"\nDone when: {cfg.done_when.model_dump()}")
+    proj = cfg.project
+    print(f"Project: worktree_supported={proj.worktree_supported} "
+          f"worktree_default={proj.worktree_default} commit_to_base={proj.commit_to_base} "
+          f"base_branch={proj.base_branch!r} auto_merge_below={proj.auto_merge_below}")
+    for w in cfg.warnings:
+        print(f"warning: {w}")
+    files = project_component_files(str(ws))
+    print(f"\nComponent files ({len(files)}):")
+    for f in files:
+        print(f"  {f['path']} ({len(f['content'].splitlines())} lines)")
+    if args.raw:
+        for f in files:
+            print(f"\n===== {f['path']} =====\n{f['content']}")
+    return 0
 
 
 def _watch(server: str, run_id: str) -> str:

@@ -628,7 +628,8 @@ def run_pipeline(
                                    message_history=_hist,
                                    memory_store=store, risk=run_ctx.risk,
                                    auto_merge_below=pipeline.project.auto_merge_below,
-                                   base_branch=eff_base)
+                                   base_branch=eff_base,
+                                   commit_to_base=pipeline.project.commit_to_base)
                 go(_step_phase(step, pipeline))
                 _t0 = time.monotonic()
                 _usage0 = len(getattr(ctx, "token_usage", None) or [])

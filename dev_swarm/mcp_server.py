@@ -67,7 +67,7 @@ class ControlPlane:
 
     # -- runs -------------------------------------------------------------
     def run_submit(self, task: str, workspace: str, max_iterations: int = 3,
-                   max_tokens: int = 0, command_timeout: float = 120.0,
+                   max_tokens: int = 0, tool_calls_limit: int = 100, command_timeout: float = 120.0,
                    allow_push: bool = False, open_pr: bool = False,
                    worktree: bool = False, skip_approvals: bool = False,
                    task_kind: str = "auto", pipeline_name: str = "", stall_gate_after: int = 0,
@@ -75,6 +75,7 @@ class ControlPlane:
                    model: str | None = None) -> dict[str, Any]:
         ws = validate_workspace(workspace, self.roots)
         config = RunConfig(max_iterations=max_iterations, max_tokens=max_tokens,
+                           tool_calls_limit=tool_calls_limit,
                            command_timeout=command_timeout, allow_push=allow_push,
                            open_pr=open_pr, worktree=worktree, skip_approvals=skip_approvals,
                            task_kind=task_kind, pipeline_name=pipeline_name,
@@ -82,7 +83,7 @@ class ControlPlane:
                            base_branch=base_branch,
                            model=model)
         request = {"task": task, "workspace_dir": str(ws.root),
-                   "max_iterations": max_iterations, "max_tokens": max_tokens,
+                   "max_iterations": max_iterations, "max_tokens": max_tokens, "tool_calls_limit": tool_calls_limit,
                    "command_timeout": command_timeout, "allow_push": allow_push,
                    "open_pr": open_pr, "worktree": worktree, "skip_approvals": skip_approvals,
                    "task_kind": task_kind, "pipeline_name": pipeline_name, "stall_gate_after": stall_gate_after,
@@ -261,7 +262,7 @@ def create_mcp_server(store_path: str | Path = ".dev_swarm.db",
         return plane.project_runs(project_id=project_id, workspace=workspace, limit=limit)
 
     @tool()
-    def run_submit(task: str, workspace: str, max_iterations: int = 3, max_tokens: int = 0,
+    def run_submit(task: str, workspace: str, max_iterations: int = 3, max_tokens: int = 0, tool_calls_limit: int = 100,
                    command_timeout: float = 120.0, allow_push: bool = False,
                    open_pr: bool = False, worktree: bool = False, skip_approvals: bool = False,
                    task_kind: str = "auto", pipeline_name: str = "", stall_gate_after: int = 0,
@@ -269,7 +270,8 @@ def create_mcp_server(store_path: str | Path = ".dev_swarm.db",
                    model: str | None = None) -> dict[str, Any]:
         """Submit a task to a workspace; returns the new run_id immediately."""
         return plane.run_submit(task, workspace, max_iterations=max_iterations,
-                                max_tokens=max_tokens, command_timeout=command_timeout,
+                                max_tokens=max_tokens, tool_calls_limit=tool_calls_limit,
+                                command_timeout=command_timeout,
                                 allow_push=allow_push, open_pr=open_pr, worktree=worktree,
                                 skip_approvals=skip_approvals, task_kind=task_kind,
                                 pipeline_name=pipeline_name, stall_gate_after=stall_gate_after,
@@ -309,14 +311,15 @@ def create_mcp_server(store_path: str | Path = ".dev_swarm.db",
 
     @tool()
     def queue_update(run_id: str, task: str | None = None, max_iterations: int | None = None,
-                     max_tokens: int | None = None, command_timeout: float | None = None,
+                     max_tokens: int | None = None, tool_calls_limit: int | None = None,
+                     command_timeout: float | None = None,
                      allow_push: bool | None = None, open_pr: bool | None = None,
                      skip_approvals: bool | None = None, task_kind: str | None = None,
                      pipeline_name: str | None = None, model: str | None = None,
                      stall_gate_after: int | None = None) -> dict[str, Any]:
         """Edit a QUEUED run's mutable submit parameters before it starts."""
         changes = {k: v for k, v in {
-            "task": task, "max_iterations": max_iterations, "max_tokens": max_tokens,
+            "task": task, "max_iterations": max_iterations, "max_tokens": max_tokens, "tool_calls_limit": tool_calls_limit,
             "command_timeout": command_timeout, "allow_push": allow_push,
             "open_pr": open_pr, "skip_approvals": skip_approvals, "task_kind": task_kind,
             "pipeline_name": pipeline_name, "model": model,

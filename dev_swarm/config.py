@@ -244,6 +244,7 @@ class ProjectConfig(BaseModel):
 
     worktree_supported: bool = True
     worktree_default: bool = False
+    commit_to_base: bool = False  # integrator commits on the current branch; worktrees forbidden
     base_branch: str = ""
 
     @field_validator("base_branch")
@@ -268,6 +269,10 @@ def effective_base_branch(requested: str, pipeline: "PipelineConfig") -> str:
 def effective_worktree(requested: bool, pipeline: "PipelineConfig") -> bool:
     """Resolve worktree use: explicit request OR project default; project can forbid."""
     eff = bool(requested or pipeline.project.worktree_default)
+    if eff and pipeline.project.commit_to_base:
+        raise ValueError(
+            "project commits directly to its current branch (commit_to_base=true): "
+            "worktree runs are forbidden")
     if eff and not pipeline.project.worktree_supported:
         raise ValueError(
             "project does not support worktrees (worktree_supported=false in pipeline config)"

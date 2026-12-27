@@ -46,3 +46,40 @@ def test_usage_limits_pass_through_normal_call():
                   usage_limits=UsageLimits(total_tokens_limit=100000, tool_calls_limit=100))
     assert out is not None
     assert sink and sink[0][0] >= 0
+
+
+def test_tool_calls_limit_configurable(monkeypatch):
+    from types import SimpleNamespace
+
+    import dev_swarm.agents.base as base_mod
+    from dev_swarm.agents.base import run_agent_llm
+
+    captured: dict = {}
+
+    def fake_try_llm(output_type, system, prompt, model, **kwargs):
+        captured.update(kwargs)
+        return None
+
+    monkeypatch.setattr(base_mod, "try_llm", fake_try_llm)
+    ctx = SimpleNamespace(
+        config=SimpleNamespace(model="test", max_tokens=5000, tool_calls_limit=7),
+        agent_def=None, token_usage=[], runtime_warnings=[],
+        message_history=[], cancel=None, run_id="r", mcp_servers={}, ws=None)
+    run_agent_llm(ctx, dict, "hi", "sys")
+    assert captured["usage_limits"].tool_calls_limit == 7
+    assert captured["usage_limits"].total_tokens_limit == 5000
+
+    ctx.config.tool_calls_limit = 0
+    run_agent_llm(ctx, dict, "hi", "sys")
+    assert captured["usage_limits"].tool_calls_limit is None  # 0 = unlimited
+
+
+def test_service_rejects_negative_tool_calls_limit():
+    import pytest
+    from pydantic import ValidationError
+
+    from dev_swarm.service import SubmitRequest
+
+    with pytest.raises(ValidationError):
+        SubmitRequest(task="t", workspace_dir="/tmp", tool_calls_limit=-1)
+    assert SubmitRequest(task="t", workspace_dir="/tmp").tool_calls_limit == 100

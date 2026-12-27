@@ -231,6 +231,10 @@ def diff_deleted_lines(ws: Workspace, paths: list[str]) -> list[str]:
             if line.startswith("-") and not line.startswith("---")]
 
 
+def head_subject(ws: Workspace) -> str:
+    return _git(ws, "log", "-1", "--format=%s").stdout.strip()
+
+
 def head_commit(ws: Workspace) -> str:
     return _git(ws, "rev-parse", "HEAD").stdout.strip()
 
