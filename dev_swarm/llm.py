@@ -175,8 +175,15 @@ def run_custom_text(output_type: type, system: str, prompt: str, model: str,
     fall through to the regex+TypeAdapter parse."""
     from pydantic_ai import PromptedOutput
 
+    try:
+        from .capability import DevSwarmCapability
+
+        caps = DevSwarmCapability(run_id=session_id).caps(fallback_model)
+    except Exception:
+        caps = None
     agent = build_agent(PromptedOutput(output_type), system, model,
-                        session_id=session_id, fallback_model=fallback_model)
+                        session_id=session_id, fallback_model=fallback_model,
+                        capabilities=caps)
     result = agent.run_sync(prompt, message_history=message_history or None,
                             cancellation_token=cancellation_token,
                             usage_limits=usage_limits)

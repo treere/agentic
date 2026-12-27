@@ -61,8 +61,10 @@ def test_trim_history_compacts_old_tool_results():
         hist.append(_Req([content]))
         hist.append(ModelResponse())
     _trim_history(hist, max_turns=20)  # under turn cap: compaction still applies
-    assert old_result.content.startswith("[older tool result truncated:")
-    assert len(old_result.content) < 1000
+    compacted = hist[0].parts[0].content
+    assert compacted.startswith("[older tool result truncated:")
+    assert len(compacted) < 1000
+    assert len(old_result.content) == 5000  # copies were compacted, originals intact
     # recent turns untouched
     recent = hist[-2].parts[0]  # last request's part is a ToolReturnPart only in turn0 design; check request parts intact count
     assert len(hist) == 16

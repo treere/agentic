@@ -119,3 +119,59 @@ def test_reviewer_gets_readonly_toolset_via_run_agent_llm(tmp_path, monkeypatch)
     assert cap is not None and cap.toolset is not None
     assert cap.allowed_native_tools == frozenset({"read_file", "list_files", "grep"})
     assert "remember" in cap.toolset.tools  # built pre-filter, removed by PrepareTools
+
+
+class _TRP:
+    pass
+
+
+def _fake_history(turns: int, bulky_first: bool = True):
+    from tests.test_coder_tolerant_patch import ModelResponse, ToolReturnPart, _Req
+
+    hist: list = []
+    for turn in range(turns):
+        content = ToolReturnPart("x" * 5000) if (bulky_first and turn == 0) else ToolReturnPart("short")
+        hist.append(_Req([content]))
+        hist.append(ModelResponse())
+    return hist
+
+
+def test_compact_messages_windows_and_clears_old_tool_results():
+    from dev_swarm.capability import compact_messages
+
+    hist = _fake_history(30)
+    original_first = hist[0].parts[0]
+    out = compact_messages(hist, max_turns=20)
+    # sliding window: first turn + most recent 19, request/response pairs intact
+    assert len(out) == 40
+    assert out[0].parts[0].content.startswith("[older tool result truncated:")
+    assert len(original_first.content) == 5000  # non-destructive copy
+    assert out[-2].parts[0].content == "short"  # recent turns intact
+    # idempotent on already-compacted input
+    again = compact_messages(out, max_turns=20)
+    assert again[0].parts[0].content.startswith("[older tool result truncated:")
+
+
+def test_process_history_runs_inside_tool_loop_and_caching_in_caps():
+    from dataclasses import dataclass
+
+    from pydantic_ai.capabilities import Caching
+
+    @dataclass
+    class CountingCap(DevSwarmCapability):
+        calls: int = 0
+
+        async def process_history(self, ctx, messages):
+            self.calls += 1
+            return await super().process_history(ctx, messages)
+
+    def big() -> str:
+        """Return bulky text."""
+        return "y" * 5000
+
+    cap = CountingCap(toolset=FunctionToolset([big]))
+    agent = build_agent(str, "sys", "test", capabilities=cap.caps())
+    result = agent.run_sync("hello")
+    assert cap.calls >= 1  # invoked before model requests within the run
+    assert result.output
+    assert any(isinstance(c, Caching) for c in cap.caps())

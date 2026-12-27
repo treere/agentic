@@ -123,39 +123,18 @@ def _build_context_pack(ws: Workspace, files_to_touch: list[str]) -> str:
 
 
 def _trim_history(hist: list, max_turns: int = 20) -> None:
-    """Bound a per-agent history to first + most-recent complete turns, in place.
+    """Bound a per-agent stored history in place (see capability.compact_messages).
 
-    Turns are grouped request..response so a tool call is never split from
-    its result (providers reject orphaned tool returns).
+    Between-step counterpart of DevSwarmCapability.process_history: the
+    capability compacts the view sent to the model on every request
+    (including inside long tool loops); this windows the stored list that
+    is handed to the next step call.
     """
     if len(hist) < 4:
         return
-    turns: list[list] = []
-    current: list = []
-    for msg in hist:
-        current.append(msg)
-        if type(msg).__name__ == "ModelResponse":
-            turns.append(current)
-            current = []
-    if current:
-        turns.append(current)
-    if len(turns) > max_turns:
-        turns = [turns[0]] + turns[-(max_turns - 1):]
-    # Compaction-lite: shrink bulky tool results from older turns (the last
-    # few stay intact for continuity). This bounds resend cost on long
-    # tool loops without an extra summarization call.
-    for turn in turns[:-5]:
-        for msg in turn:
-            for part in getattr(msg, "parts", None) or []:
-                content = getattr(part, "content", None)
-                if type(part).__name__ == "ToolReturnPart" and isinstance(content, str) \
-                        and len(content) > 1000:
-                    try:
-                        part.content = (f"[older tool result truncated: {len(content)} chars]\n"
-                                        + content[:500])
-                    except Exception:
-                        pass
-    hist[:] = [msg for turn in turns for msg in turn]
+    from .capability import compact_messages
+
+    hist[:] = compact_messages(hist, max_turns)
 
 
 def _stamp(result: RunResult) -> None:

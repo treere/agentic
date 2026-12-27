@@ -8,6 +8,7 @@ and the resilience capabilities all travel together into `Agent(...)`.
 
 from __future__ import annotations
 
+import copy
 import time
 from dataclasses import dataclass
 
@@ -23,6 +24,61 @@ NATIVE_TOOL_NAMES = frozenset(
     {"read_file", "list_files", "grep", "remember", "run_check", "write_file"})
 
 
+def compact_messages(messages: list, max_turns: int = 20) -> list:
+    """Bounded view of a conversation: sliding turn window + tool-result clearing.
+
+    Turns are grouped request..response so a tool call is never split from
+    its result. Bulky ToolReturnPart contents from older turns are replaced
+    (on copies -- the input messages stay intact) by a truncated marker;
+    the most recent turns keep their full results for continuity. This is
+    the compaction-lite strategy applied before every model request, so
+    long tool loops stop resending megabytes of stale tool output.
+    """
+    if len(messages) < 4:
+        return list(messages)
+    turns: list[list] = []
+    current: list = []
+    for msg in messages:
+        current.append(msg)
+        if type(msg).__name__ == "ModelResponse":
+            turns.append(current)
+            current = []
+    if current:
+        turns.append(current)
+    if len(turns) > max_turns:
+        turns = [turns[0]] + turns[-(max_turns - 1):]
+    out: list = []
+    for turn in turns[:-5]:
+        for msg in turn:
+            parts = getattr(msg, "parts", None) or []
+            new_parts: list | None = None
+            for i, part in enumerate(parts):
+                content = getattr(part, "content", None)
+                if type(part).__name__ == "ToolReturnPart" and isinstance(content, str) \
+                        and len(content) > 1000:
+                    if new_parts is None:
+                        new_parts = list(parts)
+                    try:
+                        copied = copy.copy(part)
+                        copied.content = (f"[older tool result truncated: {len(content)} chars]\n"
+                                          + content[:500])
+                        new_parts[i] = copied
+                    except Exception:
+                        pass
+            if new_parts is None:
+                out.append(msg)
+            else:
+                try:
+                    msg_copy = copy.copy(msg)
+                    msg_copy.parts = new_parts
+                    out.append(msg_copy)
+                except Exception:
+                    out.append(msg)
+    for turn in turns[-5:]:
+        out.extend(turn)
+    return out
+
+
 @dataclass
 class DevSwarmCapability(AbstractCapability[Workspace]):
     """Per-call capability: native toolset + observability event stream."""
@@ -30,9 +86,17 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
     toolset: object | None = None  # FunctionToolset[Workspace] (read/write/check/remember)
     run_id: str | None = None
     allowed_native_tools: frozenset | None = None  # None = no filtering
+    max_history_turns: int = 20  # sliding-window bound applied by process_history
 
     def get_toolset(self):
         return self.toolset
+
+    async def process_history(self, ctx, messages):
+        """Compact the conversation before each model request (fail-open)."""
+        try:
+            return compact_messages(messages, self.max_history_turns)
+        except Exception:
+            return messages
 
     async def _prepare_tools_filter(self, ctx, tool_defs):
         """PrepareTools hook: drop native tools outside this role's allowlist."""
@@ -79,6 +143,12 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
         from .llm import _resilience_capabilities
 
         out: list = [self, *_resilience_capabilities(fallback_model)]
+        try:
+            from pydantic_ai.capabilities import Caching
+
+            out.append(Caching())
+        except Exception:
+            pass
         if self.allowed_native_tools is not None:
             try:
                 from pydantic_ai.capabilities import PrepareTools

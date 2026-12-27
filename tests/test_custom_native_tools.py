@@ -55,9 +55,12 @@ def _install(monkeypatch: pytest.MonkeyPatch, record: dict, exc: BaseException |
         if output_type is str:
             return _FakeTextAgent(record)
         if isinstance(output_type, PromptedOutput):
-            # stage-2 prompted attempt carries toolsets; the run_custom_text
-            # fallback builds the same output_type without any toolsets
-            return _FakePromptedAgent(record, prompted_exc if (kwargs.get("toolsets") or kwargs.get("capabilities")) else None)
+            # stage-2 prompted attempt carries tools (legacy toolsets, or a
+            # DevSwarmCapability with a toolset); the run_custom_text fallback
+            # builds the same output_type with a toolset-less capability
+            caps = kwargs.get("capabilities") or []
+            has_cap_tools = bool(caps) and getattr(caps[0], "toolset", None) is not None
+            return _FakePromptedAgent(record, prompted_exc if (kwargs.get("toolsets") or has_cap_tools) else None)
         return _FakeStructuredAgent(record, exc)
 
     monkeypatch.setattr(llm_mod, "build_agent", fake_build_agent)
