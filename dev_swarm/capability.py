@@ -17,15 +17,30 @@ from . import observability
 from .workspace import Workspace
 
 
+# Tool names owned by dev-swarm's native toolset. The allowlist filter only
+# ever removes these; foreign (MCP) tools keep their names untouched.
+NATIVE_TOOL_NAMES = frozenset(
+    {"read_file", "list_files", "grep", "remember", "run_check", "write_file"})
+
+
 @dataclass
 class DevSwarmCapability(AbstractCapability[Workspace]):
     """Per-call capability: native toolset + observability event stream."""
 
     toolset: object | None = None  # FunctionToolset[Workspace] (read/write/check/remember)
     run_id: str | None = None
+    allowed_native_tools: frozenset | None = None  # None = no filtering
 
     def get_toolset(self):
         return self.toolset
+
+    async def _prepare_tools_filter(self, ctx, tool_defs):
+        """PrepareTools hook: drop native tools outside this role's allowlist."""
+        allowed = self.allowed_native_tools
+        if allowed is None:
+            return tool_defs
+        return [td for td in tool_defs
+                if td.name not in NATIVE_TOOL_NAMES or td.name in allowed]
 
     def event_handler(self):
         """ProcessEventStream handler emitting tool_call/tool_result/progress
@@ -64,6 +79,13 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
         from .llm import _resilience_capabilities
 
         out: list = [self, *_resilience_capabilities(fallback_model)]
+        if self.allowed_native_tools is not None:
+            try:
+                from pydantic_ai.capabilities import PrepareTools
+
+                out.append(PrepareTools(self._prepare_tools_filter))
+            except Exception:
+                pass
         handler = self.event_handler()
         if handler is not None:
             try:

@@ -48,3 +48,74 @@ def test_harvest_copies_history_and_usage():
     assert usage == [(10, 5)]
     harvest(SimpleNamespace(), hist, usage)  # no messages/usage: no-op, no crash
     assert hist == ["m1", "m2"]
+
+
+def read_file() -> str:
+    """Read a file."""
+    return "contents"
+
+
+def write_file() -> str:
+    """Write a file."""
+    return "written"
+
+
+def test_prepare_filter_drops_native_outside_allowlist_keeps_foreign():
+    import asyncio
+
+    from dev_swarm.capability import NATIVE_TOOL_NAMES
+
+    cap = DevSwarmCapability(allowed_native_tools=frozenset({"read_file", "grep"}))
+    defs = [SimpleNamespace(name=n) for n in
+            ["read_file", "grep", "write_file", "remember", "run_check", "gh_search"]]
+    kept = asyncio.run(cap._prepare_tools_filter(None, defs))
+    assert [d.name for d in kept] == ["read_file", "grep", "gh_search"]
+    assert "write_file" in NATIVE_TOOL_NAMES
+
+
+def test_caps_include_prepare_tools_when_allowlist_set():
+    from pydantic_ai.capabilities import PrepareTools
+
+    cap = DevSwarmCapability(allowed_native_tools=frozenset({"read_file"}))
+    assert any(isinstance(c, PrepareTools) for c in cap.caps())
+    assert not any(isinstance(c, PrepareTools)
+                   for c in DevSwarmCapability().caps())
+
+
+def test_allowlist_blocks_tool_at_model_level():
+    cap = DevSwarmCapability(toolset=FunctionToolset([read_file, write_file]),
+                             allowed_native_tools=frozenset({"read_file"}))
+    agent = build_agent(str, "sys", "test", capabilities=cap.caps())
+    result = agent.run_sync("hello")
+    called = [getattr(p, "tool_name", None)
+              for m in result.all_messages() for p in getattr(m, "parts", [])]
+    assert "read_file" in called and "write_file" not in called
+
+
+def test_reviewer_gets_readonly_toolset_via_run_agent_llm(tmp_path, monkeypatch):
+    import dev_swarm.agents.base as base_mod
+    from pydantic import BaseModel
+
+    from dev_swarm.workspace import Workspace
+
+    class R(BaseModel):
+        answer: str
+
+    seen: dict = {}
+    monkeypatch.setattr(base_mod, "try_llm",
+                        lambda ot, system, prompt, model, **kw: (seen.update(kw), R(answer="OK"))[1])
+    ctx = base_mod.AgentContext(
+        ws=Workspace(str(tmp_path)),
+        config=base_mod.RunConfig(model="custom:muse-ember-9"),
+        run_id="r1", task="t",
+        memory_store=SimpleNamespace(add_memory=lambda *a: None),
+        agent_def=SimpleNamespace(role="reviewer", tools=["read"], mcp=[],
+                                  skill_docs={}, system_prompt="", model=None,
+                                  fallback_model=None, native_tools="auto"),  # type: ignore[arg-type]
+    )
+    out = base_mod.run_agent_llm(ctx, R, "hi", "sys")
+    assert out == R(answer="OK")
+    cap = seen["capability"]
+    assert cap is not None and cap.toolset is not None
+    assert cap.allowed_native_tools == frozenset({"read_file", "list_files", "grep"})
+    assert "remember" in cap.toolset.tools  # built pre-filter, removed by PrepareTools

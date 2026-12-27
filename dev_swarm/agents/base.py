@@ -213,21 +213,28 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
         _ws_root, _rid = str(ctx.ws.root), getattr(ctx, "run_id", "")
         _writer = lambda content, tags: _store.add_memory(_ws_root, content, tags, _rid)  # noqa: E731
     _write_tools = bool(role == "coder" and getattr(ctx, "coder_write_tools", False))
+    _project_write = bool(getattr(ctx, "coder_write_tools", False))
     cancel_event = getattr(ctx, "cancel", None)
-    if role in ("planner", "coder") and getattr(ctx, "ws", None) is not None \
+    if role in ("planner", "coder", "reviewer") and getattr(ctx, "ws", None) is not None \
             and ("read" in granted or _writer is not None or _write_tools):
         from ..agent_tools import build_read_toolset
 
-        _check_argv = list(getattr(ctx, "coder_check", None) or []) if role == "coder" else []
+        # Toolsets are built with every configured native tool; the
+        # capability's PrepareTools allowlist (per role, below) decides what
+        # the model actually sees -- reviewer gets read-only tools only.
+        _check_argv = list(getattr(ctx, "coder_check", None) or [])
         read_toolsets = [build_read_toolset(
             writer=_writer, include_read="read" in granted,
             check_argv=_check_argv or None,
             check_timeout=float(getattr(ctx.config, "command_timeout", 120.0) or 120.0),
-            cancel_event=cancel_event, write_tools=_write_tools)]
+            cancel_event=cancel_event, write_tools=_project_write)]
         deps = getattr(ctx, "ws", None)
-        if _check_argv:
+        if _check_argv and role == "coder":
             system += ("\n\nYou have a `run_check` tool that runs the project check "
                        "command; use it to verify your work before finishing.")
+        if role == "reviewer":
+            system += ("\n\nYou have read-only tools (read_file, list_files, grep) "
+                       "to inspect the workspace while reviewing.")
         if _write_tools:
             system += ("\n\nYou have a `write_file` tool: write changes incrementally, "
                        "then verify with run_check if available and fix issues before finishing. "
@@ -244,9 +251,16 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
     try:
         from ..capability import DevSwarmCapability
 
+        _READ_ONLY = frozenset({"read_file", "list_files", "grep"})
+        _allowed = {
+            "planner": _READ_ONLY | {"remember"},
+            "coder": _READ_ONLY | {"remember", "run_check", "write_file"},
+            "reviewer": _READ_ONLY,
+        }.get(role)
         capability = DevSwarmCapability(
             toolset=read_toolsets[0] if read_toolsets else None,
-            run_id=getattr(ctx, "run_id", None))
+            run_id=getattr(ctx, "run_id", None),
+            allowed_native_tools=_allowed)
     except Exception:
         capability = None
     fallback_model = getattr(agent_def, "fallback_model", None)
