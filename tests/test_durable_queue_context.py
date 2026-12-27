@@ -213,3 +213,21 @@ def test_daily_budget_rechecked_when_queued_run_starts(tmp_path: Path, monkeypat
     finally:
         release.set()
         ex.shutdown()
+
+
+def test_startup_warns_when_other_live_process_owns_runs(tmp_path: Path, caplog):
+    import logging
+
+    repo = _repo(tmp_path, name="shared")
+    store = RunStore(tmp_path / "shared.db")
+    sleeper = subprocess.Popen(["sleep", "30"])
+    ex = None
+    try:
+        store.create_run("other1", "t", str(repo), owner_pid=sleeper.pid, outcome="RUNNING")
+        with caplog.at_level(logging.WARNING, logger="dev_swarm"):
+            ex = Executor(store, pool_size=1)
+        assert "one control process per DB" in caplog.text
+    finally:
+        if ex is not None:
+            ex.shutdown()
+        sleeper.kill()

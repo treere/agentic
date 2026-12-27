@@ -216,6 +216,9 @@ it also gets a native `write_file` tool (escape-safe, `.git` rejected, size-capp
 can write → check → fix within one call; changed files are then derived from git status.
 Off by default, edits land via atomic structured patches (all-or-nothing, with a
 whitespace-tolerant unique-match fallback when the anchor text drifts).
+Write/check eligibility defaults to the built-in `coder` agent only; another
+coder-role agent opts in (or the built-in coder opts out) with per-agent
+`write_tools = true|false` in its `[[agents]]` block.
 
 Submit-time values win over `[project]` defaults; requesting a worktree on a
 project that forbids them is rejected before anything runs.
@@ -263,7 +266,10 @@ brief — never the reviewer. CLI runs can opt in with
 - **History compaction**: per-agent histories are bounded (first + most recent 20 turns,
   bulky older tool results truncated) and compacted before every model request, so long
   tool loops stop resending stale output; prompt caching is enabled where the provider
-  supports it. Event streams show throttled `progress` events during long steps.
+  supports it. Tune or disable with `[project]` `history_max_turns` (0 = off),
+  `history_keep_recent` and `history_tool_result_limit`/`history_tool_result_keep`; a
+  single agent can override `history_max_turns` and cap its own tool calls
+  (`tool_calls_limit`). Event streams show throttled `progress` events during long steps.
 - **Persistent queue**: submits queue per workspace (FIFO, no head-of-line blocking).
   Queued runs survive a service restart — they are re-enqueued at startup from their
   stored requests — while runs that were executing are marked `INTERRUPTED`. Queued
@@ -497,7 +503,10 @@ args = ["--allowed-root", "/home/you/projects"]
 Trust model: over stdio the server is a local subprocess your client launches,
 so it is exactly as trusted as the client. The optional HTTP transport has
 no auth and therefore binds loopback only — the server refuses non-loopback
-hosts; use stdio whenever a client can launch the process itself.
+hosts; use stdio whenever a client can launch the process itself. Run one control
+process per database: `serve` and `dev-swarm-mcp` each keep their own queue,
+locks and approvals in memory, so pointing both at the same DB splits control
+(startup warns when another live process already owns runs there).
 
 ## Safety
 

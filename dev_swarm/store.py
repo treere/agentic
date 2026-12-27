@@ -189,7 +189,7 @@ class RunStore:
             params.append(until)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         columns = ("run_id, workspace_dir, outcome, phase, iterations, created_at, finished_at, started_at,"
-                   " error, task" if light else "*")
+                   " error, task, owner_pid" if light else "*")
         with self._connect() as conn:
             rows = conn.execute(
                 f"SELECT {columns} FROM runs {where} ORDER BY created_at DESC, rowid DESC LIMIT ?", (*params, limit)

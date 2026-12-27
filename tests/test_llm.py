@@ -284,3 +284,63 @@ def test_run_agent_llm_planner_read_tools_no_unbound_cancel(tmp_path, monkeypatc
     assert seen["capability"] is not None and seen["capability"].toolset is not None  # read toolset via capability
     assert seen["toolsets"] is None
     assert seen["cancel_event"] is cancel
+
+
+def _capture_run(tmp_path, monkeypatch, agent_def):
+    import dev_swarm.agents.base as base_mod
+    from pydantic import BaseModel
+
+    from dev_swarm.workspace import Workspace
+
+    class R(BaseModel):
+        answer: str
+
+    seen: dict = {}
+
+    def fake_try(output_type, system, prompt, model, **kwargs):
+        seen.update(kwargs)
+        return R(answer="OK")
+
+    monkeypatch.setattr(base_mod, "try_llm", fake_try)
+    ctx = base_mod.AgentContext(
+        ws=Workspace(str(tmp_path)),
+        config=base_mod.RunConfig(model="custom:muse-ember-9"),
+        run_id="r1", task="t", coder_write_tools=True, coder_check=["true"],
+        agent_def=agent_def,
+    )
+    assert base_mod.run_agent_llm(ctx, R, "hi", "sys") == R(answer="OK")
+    return seen
+
+
+def _coder_def(name: str, **extra):
+    ns = dict(role="coder", tools=["read"], mcp=[], skill_docs={},
+              system_prompt="", model=None, fallback_model=None, native_tools="auto", name=name)
+    ns.update(extra)
+    return SimpleNamespace(**ns)
+
+
+def test_write_tools_default_only_builtin_coder(tmp_path, monkeypatch):
+    # designer (coder role, other name): no write_file, no run_check by default
+    seen = _capture_run(tmp_path, monkeypatch, _coder_def("designer"))
+    tools = seen["capability"].toolset.tools
+    assert "write_file" not in tools and "run_check" not in tools
+    # named coder: both tools present
+    seen = _capture_run(tmp_path, monkeypatch, _coder_def("coder"))
+    tools = seen["capability"].toolset.tools
+    assert "write_file" in tools and "run_check" in tools
+
+
+def test_write_tools_per_agent_override(tmp_path, monkeypatch):
+    seen = _capture_run(tmp_path, monkeypatch, _coder_def("designer", write_tools=True))
+    tools = seen["capability"].toolset.tools
+    assert "write_file" in tools and "run_check" in tools
+    seen = _capture_run(tmp_path, monkeypatch, _coder_def("coder", write_tools=False))
+    tools = seen["capability"].toolset.tools
+    assert "write_file" not in tools and "run_check" in tools  # check stays (patch semantics)
+
+
+def test_per_agent_tool_calls_limit_overrides_run_config(tmp_path, monkeypatch):
+    seen = _capture_run(tmp_path, monkeypatch, _coder_def("coder", tool_calls_limit=7))
+    assert seen["usage_limits"].tool_calls_limit == 7
+    seen = _capture_run(tmp_path, monkeypatch, _coder_def("coder"))
+    assert seen["usage_limits"].tool_calls_limit == 100  # run config default via RunConfig

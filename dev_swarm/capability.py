@@ -24,17 +24,20 @@ NATIVE_TOOL_NAMES = frozenset(
     {"read_file", "list_files", "grep", "remember", "run_check", "write_file"})
 
 
-def compact_messages(messages: list, max_turns: int = 20) -> list:
+def compact_messages(messages: list, max_turns: int = 20, keep_recent: int = 5,
+                     tool_limit: int = 1000, keep_chars: int = 500) -> list:
     """Bounded view of a conversation: sliding turn window + tool-result clearing.
 
     Turns are grouped request..response so a tool call is never split from
     its result. Bulky ToolReturnPart contents from older turns are replaced
     (on copies -- the input messages stay intact) by a truncated marker;
-    the most recent turns keep their full results for continuity. This is
+    the most recent *keep_recent* turns keep their full results. This is
     the compaction-lite strategy applied before every model request, so
     long tool loops stop resending megabytes of stale tool output.
+    *max_turns* <= 0 disables compaction entirely; *tool_limit* <= 0
+    disables tool-result clearing (the window still applies).
     """
-    if len(messages) < 4:
+    if max_turns <= 0 or len(messages) < 4:
         return list(messages)
     turns: list[list] = []
     current: list = []
@@ -46,22 +49,23 @@ def compact_messages(messages: list, max_turns: int = 20) -> list:
     if current:
         turns.append(current)
     if len(turns) > max_turns:
-        turns = [turns[0]] + turns[-(max_turns - 1):]
+        turns = [turns[0]] if max_turns == 1 else [turns[0]] + turns[-(max_turns - 1):]
+    split = max(0, len(turns) - max(0, keep_recent))
     out: list = []
-    for turn in turns[:-5]:
+    for turn in turns[:split]:
         for msg in turn:
             parts = getattr(msg, "parts", None) or []
             new_parts: list | None = None
             for i, part in enumerate(parts):
                 content = getattr(part, "content", None)
-                if type(part).__name__ == "ToolReturnPart" and isinstance(content, str) \
-                        and len(content) > 1000:
+                if tool_limit > 0 and type(part).__name__ == "ToolReturnPart" \
+                        and isinstance(content, str) and len(content) > tool_limit:
                     if new_parts is None:
                         new_parts = list(parts)
                     try:
                         copied = copy.copy(part)
                         copied.content = (f"[older tool result truncated: {len(content)} chars]\n"
-                                          + content[:500])
+                                          + content[:keep_chars])
                         new_parts[i] = copied
                     except Exception:
                         pass
@@ -74,7 +78,7 @@ def compact_messages(messages: list, max_turns: int = 20) -> list:
                     out.append(msg_copy)
                 except Exception:
                     out.append(msg)
-    for turn in turns[-5:]:
+    for turn in turns[split:]:
         out.extend(turn)
     return out
 
@@ -86,7 +90,10 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
     toolset: object | None = None  # FunctionToolset[Workspace] (read/write/check/remember)
     run_id: str | None = None
     allowed_native_tools: frozenset | None = None  # None = no filtering
-    max_history_turns: int = 20  # sliding-window bound applied by process_history
+    max_history_turns: int = 20  # sliding-window bound applied by process_history; 0 disables
+    keep_recent_turns: int = 5
+    tool_result_limit: int = 1000
+    tool_result_keep: int = 500
 
     def get_toolset(self):
         return self.toolset
@@ -94,7 +101,9 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
     async def process_history(self, ctx, messages):
         """Compact the conversation before each model request (fail-open)."""
         try:
-            return compact_messages(messages, self.max_history_turns)
+            return compact_messages(messages, self.max_history_turns,
+                                    self.keep_recent_turns, self.tool_result_limit,
+                                    self.tool_result_keep)
         except Exception:
             return messages
 

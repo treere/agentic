@@ -44,6 +44,10 @@ class AgentContext:
     coder_check: list = field(default_factory=list)  # project check argv for the run_check tool (coder only)
     coder_write_tools: bool = False  # project opt-in: coder may write via native write_file tool
     context_pack: str = ""  # shared per-run repo context (tree + declared files), built after planning
+    history_max_turns: int = 20  # project compaction bound (0 = off); agent may override
+    history_keep_recent: int = 5
+    history_tool_result_limit: int = 1000
+    history_tool_result_keep: int = 500
 
 
 def _warn(ctx: AgentContext, message: str) -> None:
@@ -212,8 +216,16 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
     if _store is not None and getattr(ctx, "ws", None) is not None:
         _ws_root, _rid = str(ctx.ws.root), getattr(ctx, "run_id", "")
         _writer = lambda content, tags: _store.add_memory(_ws_root, content, tags, _rid)  # noqa: E731
-    _write_tools = bool(role == "coder" and getattr(ctx, "coder_write_tools", False))
-    _project_write = bool(getattr(ctx, "coder_write_tools", False))
+    # Write/check tools default to the built-in agent named "coder" only:
+    # other coder-role agents (e.g. a designer authoring specs) must opt in
+    # per agent (write_tools = true), and the project flag still gates both.
+    _agent_name = getattr(agent_def, "name", "") or ""
+    _wt_override = getattr(agent_def, "write_tools", None)
+    _write_eligible = bool(role == "coder" and (_wt_override is True
+                         or (_wt_override is None and _agent_name == "coder")))
+    _write_tools = bool(_write_eligible and getattr(ctx, "coder_write_tools", False))
+    _project_write = _write_tools
+    _check_eligible = bool(role == "coder" and (_agent_name == "coder" or _wt_override is True))
     cancel_event = getattr(ctx, "cancel", None)
     if role in ("planner", "coder", "reviewer") and getattr(ctx, "ws", None) is not None \
             and ("read" in granted or _writer is not None or _write_tools):
@@ -222,7 +234,7 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
         # Toolsets are built with every configured native tool; the
         # capability's PrepareTools allowlist (per role, below) decides what
         # the model actually sees -- reviewer gets read-only tools only.
-        _check_argv = list(getattr(ctx, "coder_check", None) or [])
+        _check_argv = list(getattr(ctx, "coder_check", None) or []) if _check_eligible else []
         read_toolsets = [build_read_toolset(
             writer=_writer, include_read="read" in granted,
             check_argv=_check_argv or None,
@@ -257,20 +269,28 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
             "coder": _READ_ONLY | {"remember", "run_check", "write_file"},
             "reviewer": _READ_ONLY,
         }.get(role)
+        _hist_turns = getattr(agent_def, "history_max_turns", None)
         capability = DevSwarmCapability(
             toolset=read_toolsets[0] if read_toolsets else None,
             run_id=getattr(ctx, "run_id", None),
-            allowed_native_tools=_allowed)
+            allowed_native_tools=_allowed,
+            max_history_turns=int(_hist_turns) if _hist_turns is not None
+            else int(getattr(ctx, "history_max_turns", 20)),
+            keep_recent_turns=int(getattr(ctx, "history_keep_recent", 5)),
+            tool_result_limit=int(getattr(ctx, "history_tool_result_limit", 1000)),
+            tool_result_keep=int(getattr(ctx, "history_tool_result_keep", 500)))
     except Exception:
         capability = None
     fallback_model = getattr(agent_def, "fallback_model", None)
+    _tool_calls = getattr(agent_def, "tool_calls_limit", None)
     try:
         from pydantic_ai import UsageLimits
 
         usage_limits = UsageLimits(
             request_limit=getattr(ctx.config, "request_limit", None),
             total_tokens_limit=getattr(ctx.config, "max_tokens", 0) or None,
-            tool_calls_limit=getattr(ctx.config, "tool_calls_limit", 100) or None)
+            tool_calls_limit=(_tool_calls if _tool_calls is not None
+                              else getattr(ctx.config, "tool_calls_limit", 100)) or None)
     except Exception:
         usage_limits = None
     native_mode = getattr(agent_def, "native_tools", "auto") or "auto"

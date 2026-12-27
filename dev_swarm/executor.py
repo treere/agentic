@@ -13,7 +13,7 @@ from uuid import uuid4
 from .api import run_task
 from .config import PipelineConfig, effective_base_branch, effective_worktree, resolve_pipeline
 from .models import RunConfig
-from .observability import add_secret, event
+from .observability import add_secret, event, log
 from .orchestrator import Roles, WorkspaceBusyError
 from .store import RunStore
 from .workspace import Workspace
@@ -46,6 +46,7 @@ class Executor:
             for i in range(max(1, pool_size))]
         for w in self._workers:
             w.start()
+        self._warn_other_owners()
         self._resume_queued()
 
 
@@ -76,6 +77,26 @@ class Executor:
             return True
         except OSError:
             return False
+
+    def _warn_other_owners(self) -> None:
+        """Warn when another live process owns runs in this database.
+
+        Queue, workspace locks and approval gates are per-process, so two
+        control processes (serve + dev-swarm-mcp) on one DB split control.
+        Best-effort: a warning must never block startup.
+        """
+        try:
+            rows = self.store.list_runs_filtered(outcome="RUNNING", limit=1000, light=True)
+            others = sorted({int(r["owner_pid"]) for r in rows
+                             if r.get("owner_pid") and int(r["owner_pid"]) != os.getpid()
+                             and self._pid_alive(int(r["owner_pid"]))})
+            if others:
+                log.warning(
+                    "another dev-swarm process (pid %s) owns runs in this database; "
+                    "queue, locks and approvals are per-process - run one control "
+                    "process per DB", ", ".join(str(p_) for p_ in others))
+        except Exception:
+            pass
 
     def _resume_queued(self) -> None:
         """Re-enqueue QUEUED rows left by a dead previous process (startup).

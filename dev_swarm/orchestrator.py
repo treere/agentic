@@ -122,19 +122,20 @@ def _build_context_pack(ws: Workspace, files_to_touch: list[str]) -> str:
     return "\n\n".join(parts)[:8000]
 
 
-def _trim_history(hist: list, max_turns: int = 20) -> None:
+def _trim_history(hist: list, max_turns: int = 20, keep_recent: int = 5,
+                  tool_limit: int = 1000, keep_chars: int = 500) -> None:
     """Bound a per-agent stored history in place (see capability.compact_messages).
 
     Between-step counterpart of DevSwarmCapability.process_history: the
     capability compacts the view sent to the model on every request
     (including inside long tool loops); this windows the stored list that
-    is handed to the next step call.
+    is handed to the next step call. max_turns <= 0 disables compaction.
     """
-    if len(hist) < 4:
+    if len(hist) < 4 or max_turns <= 0:
         return
     from .capability import compact_messages
 
-    hist[:] = compact_messages(hist, max_turns)
+    hist[:] = compact_messages(hist, max_turns, keep_recent, tool_limit, keep_chars)
 
 
 def _stamp(result: RunResult) -> None:
@@ -662,7 +663,10 @@ def run_pipeline(
                         return _fail(result, history,
                                      f"approval rejected at step {step.name!r}", ws=exec_ws)
                 _hist = run_ctx.histories.setdefault(step.agent_name() or step.name, [])
-                _trim_history(_hist)
+                _trim_history(_hist, max_turns=pipeline.project.history_max_turns,
+                              keep_recent=pipeline.project.history_keep_recent,
+                              tool_limit=pipeline.project.history_tool_result_limit,
+                              keep_chars=pipeline.project.history_tool_result_keep)
                 ctx = AgentContext(ws=exec_ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
                                    step=step, mcp_servers=pipeline.mcp.servers,
                                    extra_context=recent_command_context(run_ctx),
@@ -674,7 +678,11 @@ def run_pipeline(
                                    commit_to_base=pipeline.project.commit_to_base,
                                    coder_check=pipeline.project.coder_check,
                                    coder_write_tools=pipeline.project.coder_write_tools,
-                                   context_pack=run_ctx.pack)
+                                   context_pack=run_ctx.pack,
+                                   history_max_turns=pipeline.project.history_max_turns,
+                                   history_keep_recent=pipeline.project.history_keep_recent,
+                                   history_tool_result_limit=pipeline.project.history_tool_result_limit,
+                                   history_tool_result_keep=pipeline.project.history_tool_result_keep)
                 go(_step_phase(step, pipeline))
                 _t0 = time.monotonic()
                 _usage0 = len(getattr(ctx, "token_usage", None) or [])

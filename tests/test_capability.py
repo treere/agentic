@@ -175,3 +175,21 @@ def test_process_history_runs_inside_tool_loop_and_caching_in_caps():
     assert cap.calls >= 1  # invoked before model requests within the run
     assert result.output
     assert any(isinstance(c, Caching) for c in cap.caps())
+
+
+def test_compact_messages_configurable_and_disableable():
+    from dev_swarm.capability import compact_messages
+
+    hist = _fake_history(6)
+    hist[8].parts[0].content = "y" * 5000  # turn 5 (index 4): bulky recent result
+    # disabled: unchanged content, fresh list
+    out = compact_messages(hist, max_turns=0)
+    assert len(out) == len(hist) and out[0].parts[0].content == "x" * 5000
+    # keep_recent=2: turn 5 result intact, turn 1 result truncated to keep_chars
+    out = compact_messages(hist, max_turns=20, keep_recent=2, tool_limit=100, keep_chars=3)
+    assert out[0].parts[0].content.startswith("[older tool result truncated:")
+    assert out[0].parts[0].content.endswith("xxx")
+    assert out[8].parts[0].content == "y" * 5000
+    # tool_limit=0 disables clearing but the window still applies
+    out = compact_messages(hist, max_turns=3, tool_limit=0)
+    assert len(out) == 6 and out[0].parts[0].content == "x" * 5000
