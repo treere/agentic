@@ -281,5 +281,6 @@ def test_run_agent_llm_planner_read_tools_no_unbound_cancel(tmp_path, monkeypatc
     )
     out = base_mod.run_agent_llm(ctx, R, "hi", "sys")
     assert out == R(answer="OK")
-    assert seen["toolsets"]  # read toolset was built (this path used cancel_event)
+    assert seen["capability"] is not None and seen["capability"].toolset is not None  # read toolset via capability
+    assert seen["toolsets"] is None
     assert seen["cancel_event"] is cancel

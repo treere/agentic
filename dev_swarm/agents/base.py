@@ -73,34 +73,12 @@ def resolve_prompt(ctx: AgentContext, default: str) -> str:
 
 
 def _make_tool_event_handler(run_id: str | None):
-    """Async ProcessEventStream handler emitting redacted tool activity events."""
+    """Async ProcessEventStream handler (see DevSwarmCapability.event_handler)."""
     if not run_id:
         return None
-    from pydantic_ai.messages import FunctionToolCallEvent, FunctionToolResultEvent
+    from ..capability import DevSwarmCapability
 
-    import time as _time
-
-    _state = {"tools": 0, "t0": _time.monotonic()}
-
-    async def _handler(ctx, stream) -> None:
-        async for ev in stream:
-            if isinstance(ev, FunctionToolCallEvent):
-                part = ev.part
-                observability.event(run_id, "tool_call", tool=part.tool_name,
-                                    call_id=part.tool_call_id,
-                                    args=str(getattr(part, "args", ""))[:300])
-                _state["tools"] += 1
-                if _state["tools"] % 10 == 0:
-                    observability.event(
-                        run_id, "progress", tool_calls=_state["tools"],
-                        elapsed_ms=int((_time.monotonic() - _state["t0"]) * 1000))
-            elif isinstance(ev, FunctionToolResultEvent):
-                part = ev.part
-                observability.event(run_id, "tool_result", tool=part.tool_name,
-                                    call_id=part.tool_call_id,
-                                    result=str(ev.content)[:300])
-
-    return _handler
+    return DevSwarmCapability(run_id=run_id).event_handler()
 
 
 def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
@@ -109,7 +87,7 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
             message_history: list | None = None, history_sink: list | None = None,
             cancel_event: threading.Event | None = None,
             native_tools: str = "auto", fallback_model: str | None = None,
-            usage_limits=None, event_handler=None) -> T | None:
+            usage_limits=None, event_handler=None, capability=None) -> T | None:
     """Try a real pydantic-ai call. Returns None when unavailable (no model/package/key).
 
     Explicit misconfiguration (ModelConfigError) and operator cancellation
@@ -130,34 +108,35 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
 
     from ..llm import (STRUCTURED_UNSUPPORTED, TOOLS_UNSUPPORTED, ModelConfigError, _is_compat_failure,
                       profile_for_custom,
-                      build_agent, cancellation_bridge, is_custom,
-                      run_custom_text, usage_tuple)
+                      build_agent, cancellation_bridge, harvest, is_custom,
+                      run_custom_text)
     from ..observability import log
 
     try:
         with cancellation_bridge(cancel_event) as token:
 
-            def _structured_call():
-                agent = build_agent(output_type, system, model, session_id=session_id,
-                                    toolsets=toolsets,
+            caps = capability.caps(fallback_model) if capability is not None else None
+
+            def _sync_call(out_type):
+                agent = build_agent(out_type, system, model, session_id=session_id,
+                                    toolsets=toolsets, capabilities=caps,
                                     deps_type=type(deps) if deps is not None else None,
                                     fallback_model=fallback_model, event_handler=event_handler)
                 result = agent.run_sync(prompt, message_history=message_history or None,
                                         deps=deps, cancellation_token=token,
                                         usage_limits=usage_limits)
-                if history_sink is not None and hasattr(result, "all_messages"):
-                    history_sink[:] = result.all_messages()
-                if usage_sink is not None:
-                    u = usage_tuple(result)
-                    if u is not None:
-                        usage_sink.append(u)
+                harvest(result, history_sink, usage_sink)
                 return result.output
+
+            def _structured_call():
+                return _sync_call(output_type)
 
             if is_custom(model):
                 # Degradation ladder: structured+tools -> prompted+tools -> text.
                 # Compat failures are remembered per stage (see llm sets);
                 # transient failures degrade this call only.
-                if bool(toolsets) and native_tools != "off" and model not in TOOLS_UNSUPPORTED:
+                has_tools = bool(toolsets) or (capability is not None and capability.toolset is not None)
+                if has_tools and native_tools != "off" and model not in TOOLS_UNSUPPORTED:
                     if model not in STRUCTURED_UNSUPPORTED and profile_for_custom(model) is None:
                         try:
                             return _structured_call()
@@ -174,21 +153,7 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
                     try:
                         from pydantic_ai import PromptedOutput
 
-                        agent = build_agent(PromptedOutput(output_type), system, model,
-                                            session_id=session_id, toolsets=toolsets,
-                                            deps_type=type(deps) if deps is not None else None,
-                                            fallback_model=fallback_model,
-                                            event_handler=event_handler)
-                        result = agent.run_sync(prompt, message_history=message_history or None,
-                                                deps=deps, cancellation_token=token,
-                                                usage_limits=usage_limits)
-                        if history_sink is not None and hasattr(result, "all_messages"):
-                            history_sink[:] = result.all_messages()
-                        if usage_sink is not None:
-                            u = usage_tuple(result)
-                            if u is not None:
-                                usage_sink.append(u)
-                        return result.output
+                        return _sync_call(PromptedOutput(output_type))
                     except (ModelConfigError, RunCancelled, UsageLimitExceeded):
                         raise
                     except Exception as exc:
@@ -274,6 +239,16 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
     history = getattr(ctx, "message_history", None) or []
     event_handler = (_make_tool_event_handler(getattr(ctx, "run_id", None))
                      if observability.has_event_sinks() else None)
+    # One capability carries the native toolset + event stream into every
+    # path below (sync/custom/MCP); falls back to legacy args if unavailable.
+    try:
+        from ..capability import DevSwarmCapability
+
+        capability = DevSwarmCapability(
+            toolset=read_toolsets[0] if read_toolsets else None,
+            run_id=getattr(ctx, "run_id", None))
+    except Exception:
+        capability = None
     fallback_model = getattr(agent_def, "fallback_model", None)
     try:
         from pydantic_ai import UsageLimits
@@ -288,22 +263,24 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
     if not wanted:
         return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
                           usage_sink=getattr(ctx, 'token_usage', None),
-                          toolsets=read_toolsets or None, deps=deps,
+                          toolsets=None if capability else read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
                           cancel_event=cancel_event, native_tools=native_mode,
                           fallback_model=fallback_model, usage_limits=usage_limits,
-                          event_handler=event_handler)
+                          event_handler=None if capability else event_handler,
+                          capability=capability)
     from ..llm import is_custom
 
     if is_custom(model):
         _warn(ctx, "mcp tools need native tool calls, unsupported on custom endpoints; continuing without them")
         return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
                           usage_sink=getattr(ctx, 'token_usage', None),
-                          toolsets=read_toolsets or None, deps=deps,
+                          toolsets=None if capability else read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
                           cancel_event=cancel_event, native_tools=native_mode,
                           fallback_model=fallback_model, usage_limits=usage_limits,
-                          event_handler=event_handler)
+                          event_handler=None if capability else event_handler,
+                          capability=capability)
     available: dict[str, MCPServerDef] = getattr(ctx, "mcp_servers", None) or {}
     missing = [n for n in wanted if n not in available]
     if missing:
@@ -315,17 +292,20 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                                     {n: available[n] for n in wanted}, factory=MCP_FACTORY,
                                     session_id=getattr(ctx, 'run_id', None),
                                     usage_sink=getattr(ctx, 'token_usage', None),
-                                    extra_toolsets=read_toolsets,
+                                    extra_toolsets=None if capability else read_toolsets,
                                     deps=deps,
                                     message_history=history, history_sink=history,
                                     cancel_event=cancel_event, fallback_model=fallback_model,
-                                    usage_limits=usage_limits, event_handler=event_handler)
+                                    usage_limits=usage_limits,
+                                    event_handler=None if capability else event_handler,
+                                    capability=capability)
     except MCPUnavailable as exc:
         _warn(ctx, f"mcp unavailable, continuing without tools: {exc}")
         return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
                           usage_sink=getattr(ctx, 'token_usage', None),
-                          toolsets=read_toolsets or None, deps=deps,
+                          toolsets=None if capability else read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
                           cancel_event=cancel_event, native_tools=native_mode,
                           fallback_model=fallback_model, usage_limits=usage_limits,
-                          event_handler=event_handler)
+                          event_handler=None if capability else event_handler,
+                          capability=capability)

@@ -110,6 +110,19 @@ def _wire() -> str:
     return "chat"
 
 
+def harvest(result, history_sink=None, usage_sink=None) -> None:
+    """Copy a finished result's messages/usage into the caller's sinks.
+
+    Single implementation shared by the sync, text and MCP-async paths.
+    """
+    if history_sink is not None and hasattr(result, "all_messages"):
+        history_sink[:] = result.all_messages()
+    if usage_sink is not None:
+        u = usage_tuple(result)
+        if u is not None:
+            usage_sink.append(u)
+
+
 def usage_tuple(result) -> tuple[int, int] | None:
     """(input, output) tokens from a pydantic-ai result, or None when unreported."""
     usage = getattr(result, "usage", None)
@@ -167,12 +180,7 @@ def run_custom_text(output_type: type, system: str, prompt: str, model: str,
     result = agent.run_sync(prompt, message_history=message_history or None,
                             cancellation_token=cancellation_token,
                             usage_limits=usage_limits)
-    if history_sink is not None and hasattr(result, "all_messages"):
-        history_sink[:] = result.all_messages()
-    if usage_sink is not None:
-        u = usage_tuple(result)
-        if u is not None:
-            usage_sink.append(u)
+    harvest(result, history_sink, usage_sink)
     out = result.output
     if isinstance(out, str):
         import re
@@ -210,16 +218,23 @@ def _resilience_capabilities(fallback_model: str | None) -> list:
 
 def build_agent(output_type: type, system: str, model: str, toolsets: list | None = None,
                 session_id: str | None = None, deps_type: type | None = None,
-                fallback_model: str | None = None, event_handler=None):
-    """Build a pydantic-ai agent for *model* (custom endpoint or stock string)."""
-    caps = _resilience_capabilities(fallback_model)
-    if event_handler is not None:
-        try:
-            from pydantic_ai.capabilities import ProcessEventStream
+                fallback_model: str | None = None, event_handler=None, capabilities=None):
+    """Build a pydantic-ai agent for *model* (custom endpoint or stock string).
 
-            caps.append(ProcessEventStream(event_handler))
-        except Exception:
-            pass
+    *capabilities* (e.g. DevSwarmCapability.caps(...)) replaces the legacy
+    resilience/event-stream assembly from fallback_model/event_handler.
+    """
+    if capabilities is not None:
+        caps = list(capabilities)
+    else:
+        caps = _resilience_capabilities(fallback_model)
+        if event_handler is not None:
+            try:
+                from pydantic_ai.capabilities import ProcessEventStream
+
+                caps.append(ProcessEventStream(event_handler))
+            except Exception:
+                pass
     if not is_custom(model):
         from pydantic_ai import Agent  # type: ignore
 

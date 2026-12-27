@@ -67,7 +67,7 @@ def run_with_mcp_servers(output_type: type, system: str, prompt: str, model: str
                          extra_toolsets: list | None = None, deps=None,
                          message_history: list | None = None, history_sink: list | None = None,
                          cancel_event=None, fallback_model: str | None = None,
-                         usage_limits=None, event_handler=None):
+                         usage_limits=None, event_handler=None, capability=None):
     """Run one pydantic-ai agent call with MCP toolsets attached (async)."""
     import asyncio
 
@@ -83,21 +83,18 @@ def run_with_mcp_servers(output_type: type, system: str, prompt: str, model: str
             agent = build_agent(output_type, system, model, toolsets=toolsets,
                                 session_id=session_id,
                                 deps_type=type(deps) if deps is not None else None,
-                                fallback_model=fallback_model, event_handler=event_handler)
+                                fallback_model=fallback_model, event_handler=event_handler,
+                                capabilities=capability.caps(fallback_model)
+                                if capability is not None else None)
         except ImportError as exc:
             raise MCPUnavailable(f"pydantic-ai is not installed ({exc})")
         with cancellation_bridge(cancel_event) as token:
             result = await agent.run(prompt, message_history=message_history or None,
                                      deps=deps, cancellation_token=token,
                                      usage_limits=usage_limits)
-        if history_sink is not None and hasattr(result, "all_messages"):
-            history_sink[:] = result.all_messages()
-        if usage_sink is not None:
-            from .llm import usage_tuple
+        from .llm import harvest
 
-            u = usage_tuple(result)
-            if u is not None:
-                usage_sink.append(u)
+        harvest(result, history_sink, usage_sink)
         return result.output
 
     return asyncio.run(_run())
