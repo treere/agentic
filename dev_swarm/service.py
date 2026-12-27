@@ -32,6 +32,7 @@ class SubmitRequest(BaseModel):
     max_iterations: int = Field(default=3, ge=0, le=1000)
     max_tokens: int = Field(default=0, ge=0)
     tool_calls_limit: int = Field(default=100, ge=0, le=100000)
+    request_limit: int | None = Field(default=None, ge=1, le=100000)
     command_timeout: float = Field(default=120.0, gt=0, le=86400.0)
     allow_push: bool = False
     open_pr: bool = False
@@ -52,6 +53,8 @@ class QueueUpdateRequest(BaseModel):
     task: str | None = None
     max_iterations: int | None = Field(default=None, ge=0, le=1000)
     max_tokens: int | None = Field(default=None, ge=0)
+    tool_calls_limit: int | None = Field(default=None, ge=0, le=100000)
+    request_limit: int | None = Field(default=None, ge=1, le=100000)
     command_timeout: float | None = Field(default=None, gt=0, le=86400.0)
     allow_push: bool | None = None
     open_pr: bool | None = None

@@ -32,6 +32,7 @@ class RunConfig(BaseModel):
     max_iterations: int = Field(default=3, ge=0, le=1000)
     max_tokens: int = Field(default=0, ge=0)  # 0 = unlimited; cumulative known usage stops the run
     tool_calls_limit: int = Field(default=100, ge=0, le=100000)  # per model call; 0 = unlimited
+    request_limit: int | None = Field(default=None, ge=1, le=100000)  # model responses per call; None = no cap
     command_timeout: float = Field(default=120.0, gt=0, le=86400.0)
     allow_push: bool = False
     open_pr: bool = False

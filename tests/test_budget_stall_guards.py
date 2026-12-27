@@ -112,7 +112,8 @@ def test_orchestrator_budget_fast_fail_no_retry_no_fallback(tmp_path: Path):
     result = run_pipeline("t", str(d), RunConfig(max_tokens=100),
                           load_pipeline(d / "pipe.toml"), roles=roles)
     assert result.outcome == "FAILED"
-    assert "token budget exceeded" in result.error
+    assert "usage limit exceeded" in result.error
+    assert "total tokens limit exceeded" in result.error
     assert calls["n"] == 1  # no retries spent after a breach
     assert not (d / "AGENT_RUN.md").exists()
 

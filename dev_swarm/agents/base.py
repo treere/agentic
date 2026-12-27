@@ -253,6 +253,7 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
         from pydantic_ai import UsageLimits
 
         usage_limits = UsageLimits(
+            request_limit=getattr(ctx.config, "request_limit", None),
             total_tokens_limit=getattr(ctx.config, "max_tokens", 0) or None,
             tool_calls_limit=getattr(ctx.config, "tool_calls_limit", 100) or None)
     except Exception:

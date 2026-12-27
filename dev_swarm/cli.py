@@ -84,6 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-iterations", type=int, default=3)
     r.add_argument("--timeout", type=float, default=120.0)
     r.add_argument("--tool-calls-limit", type=int, default=100, help="Per-model-call tool call cap (0 = unlimited).")
+    r.add_argument("--request-limit", type=int, default=0, help="Per-model-call response cap (0 = no cap).")
     r.add_argument("--push", action="store_true", help="Allow push of the task branch (default: commit only).")
     r.add_argument("--open-pr", action="store_true", help="Open a PR after a successful run (requires --push).")
     r.add_argument("--worktree", action="store_true", help="Run in an isolated git worktree (parallel-safe).")
@@ -137,6 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--server", default="http://127.0.0.1:8765")
     b.add_argument("--max-iterations", type=int, default=3)
     b.add_argument("--tool-calls-limit", type=int, default=100)
+    b.add_argument("--request-limit", type=int, default=0)
     b.add_argument("--push", action="store_true")
     b.add_argument("--open-pr", action="store_true")
     b.add_argument("--worktree", action="store_true")
@@ -328,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
             "task": args.task, "workspace_dir": args.dir,
             "max_iterations": args.max_iterations,
             "tool_calls_limit": args.tool_calls_limit,
+            "request_limit": args.request_limit or None,
             "allow_push": args.push, "open_pr": args.open_pr, "worktree": args.worktree,
             "skip_approvals": args.skip_approvals,
             "task_kind": args.task_kind,
@@ -428,6 +431,7 @@ def main(argv: list[str] | None = None) -> int:
         config = RunConfig(
             max_iterations=args.max_iterations,
             tool_calls_limit=args.tool_calls_limit,
+            request_limit=args.request_limit or None,
             command_timeout=args.timeout,
             allow_push=args.push, open_pr=args.open_pr, worktree=args.worktree,
             skip_approvals=args.skip_approvals,

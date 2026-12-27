@@ -236,11 +236,11 @@ def _run_agent_step(
     if role == "planner":
         try:
             plan = roles.plan(ctx)
-        except UsageLimitExceeded:
-            _attempt(run_ctx, step_name, role, False, "token budget exceeded in model call")
+        except UsageLimitExceeded as exc:
+            _attempt(run_ctx, step_name, role, False, f"usage limit exceeded in model call: {exc}")
             return StepOutcome(ok=False, budget_exceeded=True,
-                               feedback="token budget exceeded in model call",
-                               fail_prefix="budget exceeded")
+                               feedback=f"usage limit exceeded in model call: {exc}",
+                               fail_prefix="usage limit exceeded")
         except Exception as exc:
             _attempt(run_ctx, step_name, role, False, f"planner failed: {exc}", str(exc))
             return StepOutcome(ok=False, feedback=f"planner failed: {exc}", fail_prefix=prefix)
@@ -260,11 +260,11 @@ def _run_agent_step(
             return StepOutcome(ok=False, feedback="no plan available (run a planner step first)", fail_prefix=prefix)
         try:
             run_ctx.change = roles.code(ctx, run_ctx.plan, build_coder_brief(run_ctx))
-        except UsageLimitExceeded:
-            _attempt(run_ctx, step_name, role, False, "token budget exceeded in model call")
+        except UsageLimitExceeded as exc:
+            _attempt(run_ctx, step_name, role, False, f"usage limit exceeded in model call: {exc}")
             return StepOutcome(ok=False, budget_exceeded=True,
-                               feedback="token budget exceeded in model call",
-                               fail_prefix="budget exceeded")
+                               feedback=f"usage limit exceeded in model call: {exc}",
+                               fail_prefix="usage limit exceeded")
         except Exception as exc:
             _attempt(run_ctx, step_name, role, False, f"coder failed: {exc}", str(exc))
             return StepOutcome(ok=False, feedback=f"coder failed: {exc}", fail_prefix=prefix)
@@ -275,11 +275,11 @@ def _run_agent_step(
     if role == "tester":
         try:
             report = roles.test(ctx)
-        except UsageLimitExceeded:
-            _attempt(run_ctx, step_name, role, False, "token budget exceeded in model call")
+        except UsageLimitExceeded as exc:
+            _attempt(run_ctx, step_name, role, False, f"usage limit exceeded in model call: {exc}")
             return StepOutcome(ok=False, budget_exceeded=True,
-                               feedback="token budget exceeded in model call",
-                               fail_prefix="budget exceeded")
+                               feedback=f"usage limit exceeded in model call: {exc}",
+                               fail_prefix="usage limit exceeded")
         except Exception as exc:
             report = TestReport(passed=False, error=f"tester crashed: {exc}")
         run_ctx.report = report
@@ -302,11 +302,11 @@ def _run_agent_step(
             run_ctx.change = reviewer.synthesize_change(ctx.ws)
         try:
             verdict = roles.review(ctx, run_ctx.plan, run_ctx.change, run_ctx.report)
-        except UsageLimitExceeded:
-            _attempt(run_ctx, step_name, role, False, "token budget exceeded in model call")
+        except UsageLimitExceeded as exc:
+            _attempt(run_ctx, step_name, role, False, f"usage limit exceeded in model call: {exc}")
             return StepOutcome(ok=False, budget_exceeded=True,
-                               feedback="token budget exceeded in model call",
-                               fail_prefix="budget exceeded")
+                               feedback=f"usage limit exceeded in model call: {exc}",
+                               fail_prefix="usage limit exceeded")
         except Exception as exc:
             _attempt(run_ctx, step_name, role, False, f"reviewer crashed: {exc}", str(exc))
             return StepOutcome(ok=False, feedback=f"reviewer crashed: {exc}", fail_prefix=prefix)

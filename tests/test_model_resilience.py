@@ -83,3 +83,56 @@ def test_service_rejects_negative_tool_calls_limit():
     with pytest.raises(ValidationError):
         SubmitRequest(task="t", workspace_dir="/tmp", tool_calls_limit=-1)
     assert SubmitRequest(task="t", workspace_dir="/tmp").tool_calls_limit == 100
+
+
+def test_request_limit_defaults_disabled_and_configurable(monkeypatch):
+    from types import SimpleNamespace
+
+    import dev_swarm.agents.base as base_mod
+    from dev_swarm.agents.base import run_agent_llm
+
+    captured: dict = {}
+
+    def fake_try_llm(output_type, system, prompt, model, **kwargs):
+        captured.update(kwargs)
+        return None
+
+    monkeypatch.setattr(base_mod, "try_llm", fake_try_llm)
+    ctx = SimpleNamespace(
+        config=SimpleNamespace(model="test", max_tokens=0, tool_calls_limit=100),
+        agent_def=None, token_usage=[], runtime_warnings=[],
+        message_history=[], cancel=None, run_id="r", mcp_servers={}, ws=None)
+    run_agent_llm(ctx, dict, "hi", "sys")
+    assert captured["usage_limits"].request_limit is None  # SDK default 50 explicitly off
+
+    ctx.config.request_limit = 9
+    run_agent_llm(ctx, dict, "hi", "sys")
+    assert captured["usage_limits"].request_limit == 9
+
+
+def test_tool_loop_beyond_50_responses_not_truncated(tmp_path):
+    from pydantic_ai import UsageLimits
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from dev_swarm.agent_tools import build_read_toolset
+    from dev_swarm.llm import build_agent
+    from dev_swarm.workspace import Workspace
+
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    (ws_dir / "a").write_text("hello\n")
+    calls = {"n": 0}
+
+    def handler(messages, info):
+        calls["n"] += 1
+        if calls["n"] > 60:
+            return ModelResponse(parts=[TextPart("done")])
+        return ModelResponse(parts=[ToolCallPart("read_file", {"path": "a"})])
+
+    agent = build_agent(str, "sys", FunctionModel(handler),
+                        toolsets=[build_read_toolset()], deps_type=Workspace)
+    result = agent.run_sync("loop", deps=Workspace(str(ws_dir)),
+                            usage_limits=UsageLimits(request_limit=None, tool_calls_limit=200))
+    assert result.output == "done"
+    assert calls["n"] > 50
