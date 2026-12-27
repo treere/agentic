@@ -263,13 +263,15 @@ brief — never the reviewer. CLI runs can opt in with
 - **Context pack**: after planning, the run builds one bounded pack (file tree plus
   capped, redacted contents of the planner's `files_to_touch`) shared by the planner,
   the coder brief and the reviewer prompt — each role does not re-explore the repo.
-- **History compaction**: per-agent histories are bounded (first + most recent 20 turns,
-  bulky older tool results truncated) and compacted before every model request, so long
-  tool loops stop resending stale output; prompt caching is enabled where the provider
-  supports it. Tune or disable with `[project]` `history_max_turns` (0 = off),
-  `history_keep_recent` and `history_tool_result_limit`/`history_tool_result_keep`; a
-  single agent can override `history_max_turns` and cap its own tool calls
-  (`tool_calls_limit`). Event streams show throttled `progress` events during long steps.
+- **History compaction**: stored histories handed to the next attempt are bounded
+  (first + most recent 20 turns; older tool results truncated, except `read_file`
+  results, which stay intact). Compaction *inside* a call is off by default — enable
+  or tune it with `[project] history_max_turns` (0 = off), `history_keep_recent` and
+  `history_tool_result_limit`/`history_tool_result_keep`; a single agent can override
+  `history_max_turns` and cap its own tool calls (`tool_calls_limit`). Prompt caching
+  is enabled where the provider supports it. Event streams show throttled `progress`
+  events during long steps, `tool_repeat` warnings when the same call repeats, and a
+  `step_started` event (with the run's `current_step`) before every step.
 - **Persistent queue**: submits queue per workspace (FIFO, no head-of-line blocking).
   Queued runs survive a service restart — they are re-enqueued at startup from their
   stored requests — while runs that were executing are marked `INTERRUPTED`. Queued

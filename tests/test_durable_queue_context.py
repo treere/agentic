@@ -231,3 +231,32 @@ def test_startup_warns_when_other_live_process_owns_runs(tmp_path: Path, caplog)
         if ex is not None:
             ex.shutdown()
         sleeper.kill()
+
+
+def test_current_step_projection_and_step_started_events(tmp_path: Path):
+    import json
+
+    repo = _repo(tmp_path, name="curstep")
+    store = RunStore(tmp_path / "cur.db")
+    store.create_run("run-cur", "t", str(repo), outcome="RUNNING")
+    store.append_event("run-cur", "step_started",
+                       {"step": "implement", "started_at": "2026-01-01T00:00:00+00:00"})
+    row = store.get_run("run-cur")
+    assert row["current_step"] == "implement"
+    assert row["current_step_started_at"].startswith("2026-01-01")
+    store.append_event("run-cur", "step", {"step": "implement", "ok": True})
+    row = store.get_run("run-cur")
+    assert row["current_step"] == "" and row["current_step_started_at"] is None
+
+    observability.attach_event_store(store)
+    roles = Roles(plan=lambda ctx: Plan(summary="p"),
+                  code=lambda ctx, plan, fb: CodeChange(summary="c", changed_files=[]))
+    result = run_pipeline("t", str(repo), RunConfig(),
+                          load_pipeline(repo / ".devswarm" / "pipeline.toml"),
+                          run_id="run-cur2", roles=roles, store=store)
+    assert result.outcome == "DONE"
+    started = [json.loads(e["payload"]) for e in store.get_events("run-cur2")
+               if e["kind"] == "step_started"]
+    assert [p["step"] for p in started] == ["plan", "implement"]
+    assert started[0]["step_kind"] == "agent:planner" and started[0]["model"] == "heuristic"
+    assert all(p["started_at"] for p in started)

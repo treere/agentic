@@ -23,6 +23,7 @@ from .models import (
     TestReport,
 )
 from .events import (ApprovalEvent, BudgetWarningEvent, ClassifiedEvent, RiskAssessedEvent,
+    StepStartedEvent,
                        RetryEvent,
                        StepEvent, StepSkippedEvent)
 from .observability import event, redact, span
@@ -663,7 +664,7 @@ def run_pipeline(
                         return _fail(result, history,
                                      f"approval rejected at step {step.name!r}", ws=exec_ws)
                 _hist = run_ctx.histories.setdefault(step.agent_name() or step.name, [])
-                _trim_history(_hist, max_turns=pipeline.project.history_max_turns,
+                _trim_history(_hist, max_turns=pipeline.project.history_max_turns or 20,
                               keep_recent=pipeline.project.history_keep_recent,
                               tool_limit=pipeline.project.history_tool_result_limit,
                               keep_chars=pipeline.project.history_tool_result_keep)
@@ -684,6 +685,27 @@ def run_pipeline(
                                    history_tool_result_limit=pipeline.project.history_tool_result_limit,
                                    history_tool_result_keep=pipeline.project.history_tool_result_keep)
                 go(_step_phase(step, pipeline))
+                from datetime import datetime, timezone
+                from .agents.base import resolve_model as _resolve_model_e
+                _agent_e = step.agent_name() or ""
+                _role_e = ""
+                _model_e = None
+                if _agent_e:
+                    try:
+                        _def_e = pipeline.agent(_agent_e)
+                        _role_e = _def_e.role
+                        _model_e = step.model or _def_e.model or getattr(config, "model", None) or "heuristic"
+                    except KeyError:
+                        pass
+                event(result.run_id, "step_started", **StepStartedEvent(
+                    step=step.name,
+                    step_kind=f"agent:{_role_e}" if _agent_e else step.uses,
+                    phase=_step_phase(step, pipeline),
+                    iteration=step_jumps.get(step.name, 0) + 1,
+                    model=_model_e,
+                    started_at=datetime.now(timezone.utc).isoformat(),
+                    argv=list(step.argv or []) if not _agent_e else None,
+                ).model_dump(exclude_none=True))
                 _t0 = time.monotonic()
                 _usage0 = len(getattr(ctx, "token_usage", None) or [])
                 if step.uses == "fail":

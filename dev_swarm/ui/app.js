@@ -1,7 +1,7 @@
 /* dev-swarm dashboard. Vanilla JS, no dependencies. API: GET /runs, /runs/:id, /runs/:id/events, /runs/:id/diff, POST /runs, /runs/:id/retry, DELETE /runs/:id. */
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const KINDS = ["submitted", "phase", "step", "step_skipped", "classified", "risk_assessed", "memory_recalled", "budget_warning", "tool_call", "tool_result", "progress", "approval_requested", "approval_granted", "approval_rejected", "approval_timeout", "cleanup", "cleanup_failed", "worktree_cleanup_failed", "retry", "failed", "done", "cancelled", "interrupted", "result"];
+const KINDS = ["submitted", "phase", "step", "step_started", "step_skipped", "tool_repeat", "classified", "risk_assessed", "memory_recalled", "budget_warning", "tool_call", "tool_result", "progress", "approval_requested", "approval_granted", "approval_rejected", "approval_timeout", "cleanup", "cleanup_failed", "worktree_cleanup_failed", "retry", "failed", "done", "cancelled", "interrupted", "result"];
 // Optional API token (password-protected LAN deploys): ?token=... on first
 // load is stored once; APIs send it as a header, EventSource as a query.
 const swarmToken = (() => {
@@ -446,7 +446,8 @@ function renderTab(r) {
   const runId = r.run_id;
   if (state.tab === "overview") {
     const t = r.test_report, v = r.review;
-    box.innerHTML = `<div class="card"><h2>Steps</h2><div id="stepsBox"></div></div>
+    const curStep = r.current_step ? `<div class="card"><h2>Current step</h2><p><span class="pill RUNNING">running</span> <span class="mono">${esc(r.current_step)}</span>${r.current_step_started_at ? ` · since <span data-since="${esc(r.current_step_started_at)}">${esc(timeago(r.current_step_started_at))}</span>` : ""}</p></div>` : "";
+    box.innerHTML = `${curStep}<div class="card"><h2>Steps</h2><div id="stepsBox"></div></div>
       <div class="card"><h2>Plan</h2><p>${esc((r.plan && r.plan.summary) || "—")}</p>
       ${(r.plan?.steps || []).map((s) => `<div>• ${esc(s)}</div>`).join("")}</div>
       <div class="card"><h2>Test ${t ? `<span class="pill ${t.passed ? "DONE" : "FAILED"}">${t.passed ? "passed" : "failed"}</span>` : ""}</h2>
@@ -488,14 +489,29 @@ function diffHtml(d) {
 function paintSteps(runId) {
   const box = $("#stepsBox");
   if (!box) return;
-  const steps = (state.events[runId] || []).filter((e) => e.kind === "step");
-  if (!steps.length) { box.innerHTML = `<span class="muted">step events stream in as the run progresses…</span>`; return; }
-  box.innerHTML = steps.map((e) => {
+  const evs = state.events[runId] || [];
+  const pills = [];
+  for (const e of evs) {
     const d = typeof e.data === "object" ? e.data : {};
-    const ok = d.ok === false ? "bad" : "ok";
-    const meta = [d.step_kind || d.step || "", d.model || "unknown", d.duration_ms != null ? `${d.duration_ms}ms` : "", d.tokens_in != null ? `${d.tokens_in}/${d.tokens_out} tok` : ""].filter(Boolean).join(" · ");
-    return `<span class="pill ${ok}" title="${esc(d.step || "")}">${esc(meta)}</span>`;
-  }).join(" ");
+    if (e.kind === "step") {
+      const ok = d.ok === false ? "bad" : "ok";
+      const model = (d.step_kind || "").startsWith("agent") ? (d.model || "unknown") : "";
+      const meta = [d.step_kind || d.step || "", model, d.duration_ms != null ? `${d.duration_ms}ms` : "", d.tokens_in != null ? `${d.tokens_in}/${d.tokens_out} tok` : ""].filter(Boolean).join(" · ");
+      pills.push(`<span class="pill ${ok}" title="${esc(d.step || "")}">${esc(meta)}</span>`);
+    } else if (e.kind === "step_skipped") {
+      pills.push(`<span class="pill warn" title="${esc(d.step || "")}">${esc(d.step || "")} skipped</span>`);
+    }
+  }
+  const lastStart = evs.map((e, i) => (e.kind === "step_started" ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
+  const active = lastStart >= 0 && !evs.slice(lastStart + 1).some((e) => e.kind === "step") ? evs[lastStart] : null;
+  if (active) {
+    const d = typeof active.data === "object" ? active.data : {};
+    const model = (d.step_kind || "").startsWith("agent") ? (d.model || "unknown") : "";
+    const meta = [d.step_kind || d.step || "", model, "running…"].filter(Boolean).join(" · ");
+    pills.push(`<span class="pill RUNNING" title="${esc(d.step || "")}">${esc(meta)}</span>`);
+  }
+  if (!pills.length) { box.innerHTML = `<span class="muted">step events stream in as the run progresses…</span>`; return; }
+  box.innerHTML = pills.join(" ");
 }
 
 async function downloadExport(runId) {
@@ -713,6 +729,6 @@ $("#submitForm").onsubmit = async (e) => {
 };
 
 /* ---------- ticks ---------- */
-setInterval(() => { if (state.runId || !document.hidden) { /* times refresh on next render */ } }, 30000);
+setInterval(() => { document.querySelectorAll("[data-since]").forEach((el) => { el.textContent = timeago(el.dataset.since); }); }, 1000);
 
 route();

@@ -44,7 +44,7 @@ class AgentContext:
     coder_check: list = field(default_factory=list)  # project check argv for the run_check tool (coder only)
     coder_write_tools: bool = False  # project opt-in: coder may write via native write_file tool
     context_pack: str = ""  # shared per-run repo context (tree + declared files), built after planning
-    history_max_turns: int = 20  # project compaction bound (0 = off); agent may override
+    history_max_turns: int = 0  # within-call compaction bound (0 = off); agent may override
     history_keep_recent: int = 5
     history_tool_result_limit: int = 1000
     history_tool_result_keep: int = 500
@@ -278,7 +278,8 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
             else int(getattr(ctx, "history_max_turns", 20)),
             keep_recent_turns=int(getattr(ctx, "history_keep_recent", 5)),
             tool_result_limit=int(getattr(ctx, "history_tool_result_limit", 1000)),
-            tool_result_keep=int(getattr(ctx, "history_tool_result_keep", 500)))
+            tool_result_keep=int(getattr(ctx, "history_tool_result_keep", 500)),
+            step_name=(getattr(getattr(ctx, "step", None), "name", "") or ""))
     except Exception:
         capability = None
     fallback_model = getattr(agent_def, "fallback_model", None)

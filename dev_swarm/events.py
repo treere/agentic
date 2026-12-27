@@ -21,6 +21,16 @@ class StepEvent(BaseModel):
     tokens_out: int | None = None
 
 
+class StepStartedEvent(BaseModel):
+    step: str
+    step_kind: str
+    phase: str | None = None
+    iteration: int | None = None
+    model: str | None = None
+    started_at: str
+    argv: list[str] | None = None
+
+
 class ClassifiedEvent(BaseModel):
     task_kind: str
     source: str

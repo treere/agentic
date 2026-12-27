@@ -193,3 +193,37 @@ def test_compact_messages_configurable_and_disableable():
     # tool_limit=0 disables clearing but the window still applies
     out = compact_messages(hist, max_turns=3, tool_limit=0)
     assert len(out) == 6 and out[0].parts[0].content == "x" * 5000
+
+
+def test_compact_preserves_read_file_results_and_off_by_default():
+    from dev_swarm.capability import DevSwarmCapability, compact_messages
+    from dev_swarm.config import ProjectConfig
+
+    assert ProjectConfig().history_max_turns == 0
+    assert DevSwarmCapability().max_history_turns == 0
+    hist = _fake_history(6)
+    hist[0].parts[0].tool_name = "read_file"
+    out = compact_messages(hist, max_turns=20, keep_recent=2, tool_limit=100, keep_chars=3)
+    assert out[0].parts[0].content == "x" * 5000  # read results never truncated
+
+
+def test_tool_repeat_event_after_10_identical_calls():
+    import asyncio
+
+    from pydantic_ai.messages import FunctionToolCallEvent, ToolCallPart
+
+    captured: list[tuple[str, dict]] = []
+    observability.add_event_sink(lambda rid, kind, payload: captured.append((kind, payload)))
+    cap = DevSwarmCapability(run_id="run-repeat-1", step_name="implement")
+    handler = cap.event_handler()
+    assert handler is not None
+
+    async def stream():
+        for i in range(12):
+            yield FunctionToolCallEvent(
+                part=ToolCallPart(tool_name="read_file", args={"path": "a.py"}, tool_call_id=str(i)),
+                args_valid=True)
+
+    asyncio.run(handler(None, stream()))
+    reps = [p for k, p in captured if k == "tool_repeat"]
+    assert reps and reps[0]["count"] == 10 and reps[0]["step"] == "implement"

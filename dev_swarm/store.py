@@ -42,7 +42,8 @@ class RunStore:
                     error TEXT NOT NULL DEFAULT '', truncated INTEGER NOT NULL DEFAULT 0,
                     request TEXT, pipeline_source TEXT NOT NULL DEFAULT '',
                     owner_pid INTEGER NOT NULL DEFAULT 0, started_at TEXT,
-                    created_at TEXT NOT NULL, finished_at TEXT)"""
+                    created_at TEXT NOT NULL, finished_at TEXT,
+                    current_step TEXT NOT NULL DEFAULT '', current_step_started_at TEXT)"""
             )
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS events(
@@ -71,6 +72,10 @@ class RunStore:
                 conn.execute("ALTER TABLE runs ADD COLUMN owner_pid INTEGER NOT NULL DEFAULT 0")
             if "started_at" not in cols:
                 conn.execute("ALTER TABLE runs ADD COLUMN started_at TEXT")
+            if "current_step" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN current_step TEXT NOT NULL DEFAULT ''")
+            if "current_step_started_at" not in cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN current_step_started_at TEXT")
 
     # -- runs ------------------------------------------------------------
     def create_run(self, run_id: str, task: str, workspace_dir: str,
@@ -149,6 +154,8 @@ class RunStore:
             "integration": json.dumps(d.get("integration")) if d.get("integration") else None,
             "error": d.get("error", ""),
             "finished_at": d.get("finished_at") or _now(),
+            "current_step": "",
+            "current_step_started_at": None,
         })
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
@@ -305,6 +312,16 @@ class RunStore:
                         "WHERE run_id = ? AND outcome IN ('RUNNING', 'QUEUED')",
                         (phase, int(iteration) if isinstance(iteration, int) else None, run_id),
                     )
+            if kind == "step_started" and isinstance(payload, dict):
+                conn.execute(
+                    "UPDATE runs SET current_step = ?, current_step_started_at = ? "
+                    "WHERE run_id = ? AND outcome IN ('RUNNING', 'QUEUED')",
+                    (str(payload.get("step") or ""),
+                     str(payload.get("started_at") or "") or None, run_id))
+            elif kind in ("step", "step_skipped"):
+                conn.execute(
+                    "UPDATE runs SET current_step = '', current_step_started_at = NULL "
+                    "WHERE run_id = ?", (run_id,))
             # tail cap: keep most recent N per run.
             n = conn.execute("SELECT COUNT(*) FROM events WHERE run_id = ?", (run_id,)).fetchone()[0]
             if n > self.max_events:

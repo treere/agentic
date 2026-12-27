@@ -59,7 +59,7 @@ def compact_messages(messages: list, max_turns: int = 20, keep_recent: int = 5,
             for i, part in enumerate(parts):
                 content = getattr(part, "content", None)
                 if tool_limit > 0 and type(part).__name__ == "ToolReturnPart" \
-                        and isinstance(content, str) and len(content) > tool_limit:
+                        and isinstance(content, str) and len(content) > tool_limit and getattr(part, "tool_name", None) != "read_file":
                     if new_parts is None:
                         new_parts = list(parts)
                     try:
@@ -90,7 +90,8 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
     toolset: object | None = None  # FunctionToolset[Workspace] (read/write/check/remember)
     run_id: str | None = None
     allowed_native_tools: frozenset | None = None  # None = no filtering
-    max_history_turns: int = 20  # sliding-window bound applied by process_history; 0 disables
+    max_history_turns: int = 0  # within-call compaction bound applied by process_history; 0 = off
+    step_name: str = ""  # current pipeline step, stamped on progress/repeat events
     keep_recent_turns: int = 5
     tool_result_limit: int = 1000
     tool_result_keep: int = 500
@@ -124,7 +125,7 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
             return None
         from pydantic_ai.messages import FunctionToolCallEvent, FunctionToolResultEvent
 
-        state = {"tools": 0, "t0": time.monotonic()}
+        state = {"tools": 0, "t0": time.monotonic(), "seen": {}}
 
         async def _handler(ctx, stream) -> None:
             async for ev in stream:
@@ -135,9 +136,18 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
                                         args=str(getattr(part, "args", ""))[:300])
                     state["tools"] += 1
                     if state["tools"] % 10 == 0:
-                        observability.event(
-                            run_id, "progress", tool_calls=state["tools"],
-                            elapsed_ms=int((time.monotonic() - state["t0"]) * 1000))
+                        payload: dict = {"tool_calls": state["tools"],
+                                         "elapsed_ms": int((time.monotonic() - state["t0"]) * 1000)}
+                        if self.step_name:
+                            payload["step"] = self.step_name
+                        observability.event(run_id, "progress", **payload)
+                    key = (part.tool_name, str(getattr(part, "args", ""))[:200])
+                    state["seen"][key] = state["seen"].get(key, 0) + 1
+                    if state["seen"][key] >= 10 and state["seen"][key] % 10 == 0:
+                        rep: dict = {"tool": part.tool_name, "count": state["seen"][key]}
+                        if self.step_name:
+                            rep["step"] = self.step_name
+                        observability.event(run_id, "tool_repeat", **rep)
                 elif isinstance(ev, FunctionToolResultEvent):
                     part = ev.part
                     observability.event(run_id, "tool_result", tool=part.tool_name,
