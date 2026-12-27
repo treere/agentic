@@ -137,6 +137,23 @@ def diff_numstat(ws: Workspace) -> list[tuple[str, int, int]]:
     return out
 
 
+def stash_leftovers(ws: Workspace, label: str) -> str:
+    """Stash a dirty workspace (untracked included) under *label*.
+
+    Returns the label when a stash was created, "" when the tree was
+    already clean. Raises RuntimeError when the stash fails or the tree
+    is still dirty afterwards. Never creates/changes branches or commits.
+    """
+    if not status(ws):
+        return ""
+    proc = _git(ws, "stash", "push", "--include-untracked", "-m", label)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout).strip()[:500] or "git stash failed")
+    if status(ws):
+        raise RuntimeError("workspace still dirty after stash")
+    return label
+
+
 def merge_branch(ws: Workspace, branch: str, into: str, message: str) -> str:
     """Merge *branch* into *into* (ff-only, else no-ff merge commit).
 

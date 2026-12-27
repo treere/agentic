@@ -87,3 +87,10 @@ Steps SHALL accept `gate_if` (expression over kind/risk, validated like `when`).
 - **WHEN** a run requests a worktree in a commit_to_base project
 - **THEN** resolution fails naming the conflict and no run starts
 
+
+### Requirement: cleanup_on_failure project setting
+`[project]` SHALL accept `cleanup_on_failure` (bool, default false). When on, an in-place (non-worktree) run ending FAILED or CANCELLED with a dirty workspace SHALL stash leftovers as `dev-swarm-<run_id>` (untracked included) before releasing the workspace lock, record a `cleanup` event and a run warning, and append the stash label to the run error. Stash failures SHALL record `cleanup_failed` plus a warning without masking the original error. DONE runs, worktree runs, and a clean workspace SHALL NOT stash.
+
+#### Scenario: Next queued run starts clean
+- **WHEN** a failed in-place run leaves modified and untracked files with cleanup_on_failure on
+- **THEN** the workspace is clean after the run, the stash is listed as `dev-swarm-<run_id>`, and the following run's base-branch checkout proceeds

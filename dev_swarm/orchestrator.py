@@ -499,6 +499,29 @@ def _prepare_execution(ws: Workspace, task: str, result: RunResult,
     return exec_ws, wt_path, None
 
 
+def _cleanup_failure_leftovers(exec_ws: Workspace, result: RunResult) -> None:
+    """Stash a failed/cancelled in-place run's leftovers (cleanup_on_failure).
+
+    Runs inside run_pipeline's finally, BEFORE the workspace lock is
+    released, so the next queued run on this workspace starts clean.
+    Failures here never mask the run's original error: they are recorded
+    as a `cleanup_failed` event plus a run warning instead.
+    """
+    label = f"dev-swarm-{result.run_id}"
+    try:
+        stashed = tools_git.stash_leftovers(exec_ws, label)
+    except Exception as exc:
+        event(result.run_id, "cleanup_failed", action="stash", stash=label,
+              error=str(exc)[:300])
+        result.warnings.append(f"cleanup_on_failure stash failed: {exc}"[:300])
+        return
+    if stashed:
+        suffix = f"leftovers stashed as {label}"
+        result.error = f"{result.error} | {suffix}" if result.error else suffix
+        result.warnings.append(suffix)
+        event(result.run_id, "cleanup", action="stash", stash=label)
+
+
 def _release_execution(ws: Workspace, wt_path: str | None, exec_ws: Workspace, result: RunResult) -> None:
     """Remove the temporary worktree (if any) and release the workspace lock."""
     if wt_path is not None:
@@ -733,6 +756,8 @@ def run_pipeline(
                   commit=result.integration.commit if result.integration else "")
             return result
     finally:
+        if wt_path is None and pipeline.project.cleanup_on_failure and result.outcome != "DONE":
+            _cleanup_failure_leftovers(exec_ws, result)
         _release_execution(ws, wt_path, exec_ws, result)
 
 

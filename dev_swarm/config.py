@@ -245,6 +245,7 @@ class ProjectConfig(BaseModel):
     worktree_supported: bool = True
     worktree_default: bool = False
     commit_to_base: bool = False  # integrator commits on the current branch; worktrees forbidden
+    cleanup_on_failure: bool = False  # stash leftovers after non-DONE in-place runs (see orchestrator)
     base_branch: str = ""
 
     @field_validator("base_branch")

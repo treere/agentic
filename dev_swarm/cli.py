@@ -524,6 +524,7 @@ def _cmd_config(args) -> int:
     proj = cfg.project
     print(f"Project: worktree_supported={proj.worktree_supported} "
           f"worktree_default={proj.worktree_default} commit_to_base={proj.commit_to_base} "
+          f"cleanup_on_failure={proj.cleanup_on_failure} "
           f"base_branch={proj.base_branch!r} auto_merge_below={proj.auto_merge_below}")
     for w in cfg.warnings:
         print(f"warning: {w}")

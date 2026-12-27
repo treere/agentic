@@ -186,6 +186,7 @@ further, at submit time (UI checkboxes or CLI flags):
 worktree_supported = false   # forbid worktrees for this project (422 on request)
 worktree_default = true      # runs default to worktree mode
 commit_to_base = true        # integrate commits directly on the current branch (no task branch; worktrees forbidden)
+cleanup_on_failure = true    # stash leftovers after FAILED/CANCELLED in-place runs so the next run starts clean
 base_branch = "main"         # default starting branch (blank = current HEAD)
 ```
 
