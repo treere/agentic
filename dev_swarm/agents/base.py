@@ -48,6 +48,7 @@ class AgentContext:
     history_keep_recent: int = 5
     history_tool_result_limit: int = 1000
     history_tool_result_keep: int = 500
+    history_compaction_strategy: str = "lite"  # project within-call strategy
 
 
 def _warn(ctx: AgentContext, message: str) -> None:
@@ -270,6 +271,23 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
             "reviewer": _READ_ONLY,
         }.get(role)
         _hist_turns = getattr(agent_def, "history_max_turns", None)
+        _strategy = (getattr(agent_def, "history_compaction_strategy", None)
+                     or getattr(ctx, "history_compaction_strategy", "lite") or "lite")
+        _summarizer = None
+        if _strategy == "summarize" and model:
+            async def _summarize(text: str) -> str:
+                from ..llm import build_agent as _build_agent
+
+                _agent = _build_agent(
+                    str,
+                    "You summarize earlier conversation turns for an agent. Preserve "
+                    "file paths, decisions, names and error messages verbatim; be concise.",
+                    model, session_id=getattr(ctx, "run_id", None),
+                    fallback_model=getattr(agent_def, "fallback_model", None))
+                _res = await _agent.run(text)
+                return str(_res.output)
+
+            _summarizer = _summarize
         capability = DevSwarmCapability(
             toolset=read_toolsets[0] if read_toolsets else None,
             run_id=getattr(ctx, "run_id", None),
@@ -279,6 +297,7 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
             keep_recent_turns=int(getattr(ctx, "history_keep_recent", 5)),
             tool_result_limit=int(getattr(ctx, "history_tool_result_limit", 1000)),
             tool_result_keep=int(getattr(ctx, "history_tool_result_keep", 500)),
+            compaction_strategy=_strategy, summarizer=_summarizer,
             step_name=(getattr(getattr(ctx, "step", None), "name", "") or ""))
     except Exception:
         capability = None

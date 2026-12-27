@@ -664,10 +664,11 @@ def run_pipeline(
                         return _fail(result, history,
                                      f"approval rejected at step {step.name!r}", ws=exec_ws)
                 _hist = run_ctx.histories.setdefault(step.agent_name() or step.name, [])
-                _trim_history(_hist, max_turns=pipeline.project.history_max_turns or 20,
-                              keep_recent=pipeline.project.history_keep_recent,
-                              tool_limit=pipeline.project.history_tool_result_limit,
-                              keep_chars=pipeline.project.history_tool_result_keep)
+                if pipeline.project.history_compaction_strategy not in ("off", "native"):
+                    _trim_history(_hist, max_turns=pipeline.project.history_max_turns or 20,
+                                  keep_recent=pipeline.project.history_keep_recent,
+                                  tool_limit=pipeline.project.history_tool_result_limit,
+                                  keep_chars=pipeline.project.history_tool_result_keep)
                 ctx = AgentContext(ws=exec_ws, config=config, run_id=result.run_id, task=task, cancel=cancel,
                                    step=step, mcp_servers=pipeline.mcp.servers,
                                    extra_context=recent_command_context(run_ctx),
@@ -683,7 +684,8 @@ def run_pipeline(
                                    history_max_turns=pipeline.project.history_max_turns,
                                    history_keep_recent=pipeline.project.history_keep_recent,
                                    history_tool_result_limit=pipeline.project.history_tool_result_limit,
-                                   history_tool_result_keep=pipeline.project.history_tool_result_keep)
+                                   history_tool_result_keep=pipeline.project.history_tool_result_keep,
+                                   history_compaction_strategy=pipeline.project.history_compaction_strategy)
                 go(_step_phase(step, pipeline))
                 from datetime import datetime, timezone
                 from .agents.base import resolve_model as _resolve_model_e

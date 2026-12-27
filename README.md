@@ -268,7 +268,12 @@ brief — never the reviewer. CLI runs can opt in with
   results, which stay intact). Compaction *inside* a call is off by default — enable
   or tune it with `[project] history_max_turns` (0 = off), `history_keep_recent` and
   `history_tool_result_limit`/`history_tool_result_keep`; a single agent can override
-  `history_max_turns` and cap its own tool calls (`tool_calls_limit`). Prompt caching
+  `history_max_turns` and cap its own tool calls (`tool_calls_limit`). Choose the within-call strategy with
+  `history_compaction_strategy`: `lite` (window + clearing, default), `window`
+  (drop old turns only), `clear` (truncate old results only), `summarize`
+  (LLM summary of older turns, cached and refreshed every 10 ageing turns),
+  `native` (provider-side compaction where the model supports it) or `off`.
+  Prompt caching
   is enabled where the provider supports it. Event streams show throttled `progress`
   events during long steps, `tool_repeat` warnings when the same call repeats, and a
   `step_started` event (with the run's `current_step`) before every step.

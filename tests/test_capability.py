@@ -227,3 +227,59 @@ def test_tool_repeat_event_after_10_identical_calls():
     asyncio.run(handler(None, stream()))
     reps = [p for k, p in captured if k == "tool_repeat"]
     assert reps and reps[0]["count"] == 10 and reps[0]["step"] == "implement"
+
+
+def test_compact_strategies_window_clear_off():
+    from dev_swarm.capability import compact_messages
+
+    hist = _fake_history(10)  # turn 1 has a bulky result
+    # window: turns dropped to first + recent, contents untouched
+    out = compact_messages(hist, max_turns=4, keep_recent=2, tool_limit=100, keep_chars=3, strategy="window")
+    assert len(out) == 8 and out[0].parts[0].content == "x" * 5000
+    # clear: all turns kept, older result truncated
+    out = compact_messages(hist, max_turns=20, keep_recent=2, tool_limit=100, keep_chars=3, strategy="clear")
+    assert len(out) == 20 and out[0].parts[0].content.startswith("[older tool result truncated:")
+    # off: unchanged even with a bound set
+    out = compact_messages(hist, max_turns=4, strategy="off")
+    assert len(out) == 20 and out[0].parts[0].content == "x" * 5000
+
+
+def test_native_strategy_adds_provider_compaction_caps():
+    from pydantic_ai.capabilities import CompactionThreshold, NativeCompaction
+
+    cap = DevSwarmCapability(compaction_strategy="native")
+    caps = cap.caps()
+    assert any(isinstance(c, NativeCompaction) for c in caps)
+    assert any(isinstance(c, CompactionThreshold) for c in caps)
+    assert not any(isinstance(c, NativeCompaction) for c in DevSwarmCapability().caps())
+
+
+def test_summarize_strategy_caches_and_refreshes_every_10_turns():
+    import asyncio
+
+    from dev_swarm.capability import DevSwarmCapability
+
+    calls: list[str] = []
+
+    async def fake_summarize(text: str) -> str:
+        calls.append(text)
+        return f"SUMMARY-{len(calls)}"
+
+    cap = DevSwarmCapability(compaction_strategy="summarize", summarizer=fake_summarize,
+                             keep_recent_turns=2)
+    hist = _fake_history(12)
+    out1 = asyncio.run(cap.process_history(None, hist))
+    assert len(calls) == 1
+    first = out1[0].parts[0].content
+    assert "SUMMARY-1" in first
+    # same history again: cached, no new summarizer call
+    out2 = asyncio.run(cap.process_history(None, hist))
+    assert len(calls) == 1 and out2[0].parts[0].content == first
+    # 5 more turns aged in (<10): still cached, middle turns verbatim
+    hist += _fake_history(5)
+    out3 = asyncio.run(cap.process_history(None, hist))
+    assert len(calls) == 1 and out3[0].parts[0].content == first
+    # 6 more (11 total since summary): refresh
+    hist += _fake_history(6)
+    out4 = asyncio.run(cap.process_history(None, hist))
+    assert len(calls) == 2 and "SUMMARY-2" in out4[0].parts[0].content

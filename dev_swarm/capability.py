@@ -24,21 +24,8 @@ NATIVE_TOOL_NAMES = frozenset(
     {"read_file", "list_files", "grep", "remember", "run_check", "write_file"})
 
 
-def compact_messages(messages: list, max_turns: int = 20, keep_recent: int = 5,
-                     tool_limit: int = 1000, keep_chars: int = 500) -> list:
-    """Bounded view of a conversation: sliding turn window + tool-result clearing.
-
-    Turns are grouped request..response so a tool call is never split from
-    its result. Bulky ToolReturnPart contents from older turns are replaced
-    (on copies -- the input messages stay intact) by a truncated marker;
-    the most recent *keep_recent* turns keep their full results. This is
-    the compaction-lite strategy applied before every model request, so
-    long tool loops stop resending megabytes of stale tool output.
-    *max_turns* <= 0 disables compaction entirely; *tool_limit* <= 0
-    disables tool-result clearing (the window still applies).
-    """
-    if max_turns <= 0 or len(messages) < 4:
-        return list(messages)
+def _turns(messages: list) -> list[list]:
+    """Group messages into request..response turns (never split a tool pair)."""
     turns: list[list] = []
     current: list = []
     for msg in messages:
@@ -48,8 +35,45 @@ def compact_messages(messages: list, max_turns: int = 20, keep_recent: int = 5,
             current = []
     if current:
         turns.append(current)
-    if len(turns) > max_turns:
+    return turns
+
+
+def _turn_text(turns: list[list]) -> str:
+    """Serialize turns to plain text for the summarizer (bounded)."""
+    parts: list[str] = []
+    total = 0
+    for turn in turns:
+        for msg in turn:
+            for part in getattr(msg, "parts", None) or []:
+                content = getattr(part, "content", None)
+                if not isinstance(content, str):
+                    content = str(getattr(part, "args", "") or type(part).__name__)
+                piece = content[:1500]
+                parts.append(piece)
+                total += len(piece)
+                if total >= 30000:
+                    return "\n".join(parts)[:30000]
+    return "\n".join(parts)
+
+
+def compact_messages(messages: list, max_turns: int = 20, keep_recent: int = 5,
+                     tool_limit: int = 1000, keep_chars: int = 500,
+                     strategy: str = "lite") -> list:
+    """Bounded view of a conversation under a compaction strategy.
+
+    Strategies: "lite" = sliding window + tool-result clearing (default),
+    "window" = sliding window only, "clear" = tool-result clearing only,
+    "off" (or max_turns <= 0) = unchanged. "summarize"/"native" are handled
+    by DevSwarmCapability (model call / provider), not here. Older tool
+    results are replaced on copies; read_file results are never truncated.
+    """
+    if strategy == "off" or max_turns <= 0 or len(messages) < 4:
+        return list(messages)
+    turns = _turns(messages)
+    if strategy in ("lite", "window") and len(turns) > max_turns:
         turns = [turns[0]] if max_turns == 1 else [turns[0]] + turns[-(max_turns - 1):]
+    if strategy == "window":
+        return [msg for turn in turns for msg in turn]
     split = max(0, len(turns) - max(0, keep_recent))
     out: list = []
     for turn in turns[:split]:
@@ -59,7 +83,8 @@ def compact_messages(messages: list, max_turns: int = 20, keep_recent: int = 5,
             for i, part in enumerate(parts):
                 content = getattr(part, "content", None)
                 if tool_limit > 0 and type(part).__name__ == "ToolReturnPart" \
-                        and isinstance(content, str) and len(content) > tool_limit and getattr(part, "tool_name", None) != "read_file":
+                        and isinstance(content, str) and len(content) > tool_limit \
+                        and getattr(part, "tool_name", None) != "read_file":
                     if new_parts is None:
                         new_parts = list(parts)
                     try:
@@ -95,6 +120,10 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
     keep_recent_turns: int = 5
     tool_result_limit: int = 1000
     tool_result_keep: int = 500
+    compaction_strategy: str = "lite"  # lite|window|clear|summarize|native|off
+    summarizer: object | None = None  # async callable(text)->str for "summarize"
+    _summarized_turns: int = 0  # summarize cache: turns already folded into _summary_text
+    _summary_text: str = ""
 
     def get_toolset(self):
         return self.toolset
@@ -102,11 +131,48 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
     async def process_history(self, ctx, messages):
         """Compact the conversation before each model request (fail-open)."""
         try:
+            if self.compaction_strategy == "native":
+                return messages  # provider compacts via NativeCompaction+threshold
+            if self.compaction_strategy == "summarize" and self.summarizer is not None:
+                return await self._summarize_history(messages)
             return compact_messages(messages, self.max_history_turns,
                                     self.keep_recent_turns, self.tool_result_limit,
-                                    self.tool_result_keep)
+                                    self.tool_result_keep, self.compaction_strategy)
         except Exception:
-            return messages
+            try:
+                return compact_messages(messages, self.max_history_turns,
+                                        self.keep_recent_turns, self.tool_result_limit,
+                                        self.tool_result_keep, "lite")
+            except Exception:
+                return messages
+
+    async def _summarize_history(self, messages):
+        """Replace older turns with a cached LLM summary + verbatim middle turns.
+
+        The summary is rebuilt only once at least 10 more turns have aged
+        past the recent window; in between, previously summarized turns
+        stay folded and newer middle turns pass through verbatim.
+        """
+        turns = _turns(messages)
+        split = max(0, len(turns) - max(0, self.keep_recent_turns))
+        if split <= 0:
+            return list(messages)
+        if not self._summary_text or split - self._summarized_turns >= 10:
+            summary = await self.summarizer(_turn_text(turns[:split]))  # type: ignore[operator]
+            if summary:
+                self._summary_text = str(summary)
+                self._summarized_turns = split
+        if not self._summary_text:
+            return compact_messages(messages, self.max_history_turns,
+                                    self.keep_recent_turns, self.tool_result_limit,
+                                    self.tool_result_keep, "lite")
+        from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+        out: list = [ModelRequest(parts=[UserPromptPart(
+            content=f"[summary of earlier conversation]\n{self._summary_text}")])]
+        for turn in turns[self._summarized_turns:]:
+            out.extend(turn)
+        return out
 
     async def _prepare_tools_filter(self, ctx, tool_defs):
         """PrepareTools hook: drop native tools outside this role's allowlist."""
@@ -162,6 +228,14 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
         from .llm import _resilience_capabilities
 
         out: list = [self, *_resilience_capabilities(fallback_model)]
+        if self.compaction_strategy == "native":
+            try:
+                from pydantic_ai.capabilities import CompactionThreshold, NativeCompaction
+
+                out.append(NativeCompaction())
+                out.append(CompactionThreshold())
+            except Exception:
+                pass
         try:
             from pydantic_ai.capabilities import Caching
 
