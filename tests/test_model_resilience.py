@@ -136,3 +136,41 @@ def test_tool_loop_beyond_50_responses_not_truncated(tmp_path):
                             usage_limits=UsageLimits(request_limit=None, tool_calls_limit=200))
     assert result.output == "done"
     assert calls["n"] > 50
+
+
+def test_service_forwards_usage_limits_to_run_config(tmp_path, monkeypatch):
+    """POST /runs must forward tool_calls_limit/request_limit into RunConfig (regression)."""
+    import subprocess
+
+    from fastapi.testclient import TestClient
+
+    from dev_swarm.service import create_app
+
+    repo = tmp_path / "r"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-qb", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t.t"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    (repo / "f.txt").write_text("x\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+
+    app = create_app(tmp_path / "svc.db")
+    captured: dict = {}
+    real_submit = app.state.executor.submit
+
+    def fake_submit(task, workspace, config=None, **kwargs):
+        captured["config"] = config
+        return real_submit(task, workspace, config, **kwargs)
+
+    monkeypatch.setattr(app.state.executor, "submit", fake_submit)
+    client = TestClient(app, raise_server_exceptions=False)
+    try:
+        resp = client.post("/runs", json={
+            "task": "limits check", "workspace_dir": str(repo),
+            "tool_calls_limit": 400, "request_limit": 9})
+        assert resp.status_code == 202
+        assert captured["config"].tool_calls_limit == 400
+        assert captured["config"].request_limit == 9
+    finally:
+        app.state.executor.shutdown()

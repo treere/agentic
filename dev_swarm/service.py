@@ -137,6 +137,7 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         ws = _check_workspace(req.workspace_dir)
         config = RunConfig(
             max_iterations=req.max_iterations, max_tokens=req.max_tokens,
+            tool_calls_limit=req.tool_calls_limit, request_limit=req.request_limit,
             command_timeout=req.command_timeout,
             allow_push=req.allow_push, open_pr=req.open_pr, worktree=req.worktree,
             skip_approvals=req.skip_approvals,
