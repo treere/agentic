@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pydantic_ai import FunctionToolset, ModelRetry, RunContext
 
-from . import tools_fs
+from . import tools_cmd, tools_fs
 from .observability import redact
 from .workspace import Workspace
 
@@ -92,13 +92,33 @@ def make_remember_tool(writer):
     return remember
 
 
-def build_read_toolset(writer=None, include_read: bool = True) -> FunctionToolset[Workspace]:
+def make_run_check_tool(check_argv: list[str], timeout: float, cancel_event=None):
+    """Build the `run_check` tool: run the project check argv, return bounded tail."""
+    argv = list(check_argv)
+
+    def run_check(ctx: RunContext[Workspace]) -> str:
+        """Run the project-configured check command (e.g. typecheck) and return its bounded output tail."""
+        res = tools_cmd.run_command(ctx.deps, argv, timeout=timeout, cancel=cancel_event)
+        tail = redact(((res.stderr or res.stdout) if res.exit_code or res.timed_out
+                       else (res.stdout or ""))[-4000:])
+        status = "timeout" if res.timed_out else ("cancelled" if res.cancelled else f"exit {res.exit_code}")
+        return f"[{status}] {tail}"
+
+    return run_check
+
+
+def build_read_toolset(writer=None, include_read: bool = True,
+                       check_argv: list[str] | None = None,
+                       check_timeout: float = 120.0, cancel_event=None) -> FunctionToolset[Workspace]:
     """Fresh toolset bound to deps=Workspace at call time.
 
     Read tools are included when *include_read*; the `remember` write-back
-    tool is included when a memory *writer* callable is supplied.
+    tool is included when a memory *writer* callable is supplied; the
+    `run_check` tool is included when *check_argv* is non-empty.
     """
     tools: list = [read_file, list_files, grep] if include_read else []
     if writer is not None:
         tools.append(make_remember_tool(writer))
+    if check_argv:
+        tools.append(make_run_check_tool(check_argv, check_timeout, cancel_event))
     return FunctionToolset(tools)

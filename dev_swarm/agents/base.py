@@ -41,6 +41,7 @@ class AgentContext:
     auto_merge_below: str = "off"  # project auto-merge threshold ("" = off)
     base_branch: str = ""  # effective base branch for auto-merge targeting
     commit_to_base: bool = False  # project policy: commit directly on current branch
+    coder_check: list = field(default_factory=list)  # project check argv for the run_check tool (coder only)
 
 
 def _warn(ctx: AgentContext, message: str) -> None:
@@ -238,8 +239,16 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
             and ("read" in granted or _writer is not None):
         from ..agent_tools import build_read_toolset
 
-        read_toolsets = [build_read_toolset(writer=_writer, include_read="read" in granted)]
+        _check_argv = list(getattr(ctx, "coder_check", None) or []) if role == "coder" else []
+        read_toolsets = [build_read_toolset(
+            writer=_writer, include_read="read" in granted,
+            check_argv=_check_argv or None,
+            check_timeout=float(getattr(ctx.config, "command_timeout", 120.0) or 120.0),
+            cancel_event=cancel_event)]
         deps = getattr(ctx, "ws", None)
+        if _check_argv:
+            system += ("\n\nYou have a `run_check` tool that runs the project check "
+                       "command; use it to verify your work before finishing.")
         if _writer is not None:
             system += ("\n\nYou have a `remember` tool: record durable repo facts "
                        "(conventions, gotchas, decisions) worth recalling in future runs. "

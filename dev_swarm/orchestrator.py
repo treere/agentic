@@ -120,10 +120,23 @@ def _trim_history(hist: list, max_turns: int = 20) -> None:
             current = []
     if current:
         turns.append(current)
-    if len(turns) <= max_turns:
-        return
-    kept = [turns[0]] + turns[-(max_turns - 1):]
-    hist[:] = [msg for turn in kept for msg in turn]
+    if len(turns) > max_turns:
+        turns = [turns[0]] + turns[-(max_turns - 1):]
+    # Compaction-lite: shrink bulky tool results from older turns (the last
+    # few stay intact for continuity). This bounds resend cost on long
+    # tool loops without an extra summarization call.
+    for turn in turns[:-5]:
+        for msg in turn:
+            for part in getattr(msg, "parts", None) or []:
+                content = getattr(part, "content", None)
+                if type(part).__name__ == "ToolReturnPart" and isinstance(content, str) \
+                        and len(content) > 1000:
+                    try:
+                        part.content = (f"[older tool result truncated: {len(content)} chars]\n"
+                                        + content[:500])
+                    except Exception:
+                        pass
+    hist[:] = [msg for turn in turns for msg in turn]
 
 
 def _stamp(result: RunResult) -> None:
@@ -652,7 +665,8 @@ def run_pipeline(
                                    memory_store=store, risk=run_ctx.risk,
                                    auto_merge_below=pipeline.project.auto_merge_below,
                                    base_branch=eff_base,
-                                   commit_to_base=pipeline.project.commit_to_base)
+                                   commit_to_base=pipeline.project.commit_to_base,
+                                   coder_check=pipeline.project.coder_check)
                 go(_step_phase(step, pipeline))
                 _t0 = time.monotonic()
                 _usage0 = len(getattr(ctx, "token_usage", None) or [])

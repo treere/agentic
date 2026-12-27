@@ -31,13 +31,39 @@ class _CoderLLM(BaseModel):
 
 
 def apply_patch(content: str, find: str, replace: str, path: str = "?") -> str:
-    """Replace the single occurrence of *find*; raise when missing or ambiguous."""
+    """Replace the single occurrence of *find*; raise when missing or ambiguous.
+
+    Falls back to whitespace-tolerant matching when the exact text is not
+    found: first trailing-whitespace-insensitive, then fully
+    whitespace-insensitive line matching. A tolerant match must still be
+    unique, otherwise the patch is rejected as ambiguous.
+    """
     count = content.count(find)
-    if count == 0:
-        raise RuntimeError(f"patch target not found in {path}: {find[:80]!r}")
+    if count == 1:
+        return content.replace(find, replace, 1)
     if count > 1:
         raise RuntimeError(f"patch target is not unique in {path} ({count} matches): {find[:80]!r}")
-    return content.replace(find, replace, 1)
+    segments = content.splitlines(keepends=True)
+    find_lines = find.splitlines()
+    if not find_lines:
+        raise RuntimeError(f"patch target not found in {path}: {find[:80]!r}")
+    for normalize in (lambda s: s.rstrip(), lambda s: s.strip()):
+        wanted = [normalize(line) for line in find_lines]
+        keys = [normalize(seg.rstrip("\r\n")) for seg in segments]
+        starts = [i for i in range(len(keys) - len(wanted) + 1)
+                  if keys[i:i + len(wanted)] == wanted]
+        if len(starts) > 1:
+            raise RuntimeError(
+                f"patch target is not unique in {path} ({len(starts)} matches): {find[:80]!r}")
+        if starts:
+            i = starts[0]
+            j = i + len(wanted)
+            middle = replace
+            if middle and not middle.endswith("\n") and (
+                    j < len(segments) or segments[j - 1].endswith("\n")):
+                middle += "\n"
+            return "".join(segments[:i]) + middle + "".join(segments[j:])
+    raise RuntimeError(f"patch target not found in {path}: {find[:80]!r}")
 
 
 def apply_changes(ctx: AgentContext, plan: Plan, feedback: str = "") -> CodeChange:

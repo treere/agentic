@@ -246,6 +246,7 @@ class ProjectConfig(BaseModel):
     worktree_default: bool = False
     commit_to_base: bool = False  # integrator commits on the current branch; worktrees forbidden
     cleanup_on_failure: bool = False  # stash leftovers after non-DONE in-place runs (see orchestrator)
+    coder_check: list[str] = Field(default_factory=list)  # optional argv the coder may run via run_check tool
     base_branch: str = ""
 
     @field_validator("base_branch")
