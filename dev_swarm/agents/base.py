@@ -129,6 +129,7 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
     from pydantic_ai import RunCancelled, UsageLimitExceeded
 
     from ..llm import (STRUCTURED_UNSUPPORTED, TOOLS_UNSUPPORTED, ModelConfigError, _is_compat_failure,
+                      profile_for_custom,
                       build_agent, cancellation_bridge, is_custom,
                       run_custom_text, usage_tuple)
     from ..observability import log
@@ -157,7 +158,7 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
                 # Compat failures are remembered per stage (see llm sets);
                 # transient failures degrade this call only.
                 if bool(toolsets) and native_tools != "off" and model not in TOOLS_UNSUPPORTED:
-                    if model not in STRUCTURED_UNSUPPORTED:
+                    if model not in STRUCTURED_UNSUPPORTED and profile_for_custom(model) is None:
                         try:
                             return _structured_call()
                         except (ModelConfigError, RunCancelled, UsageLimitExceeded):
@@ -247,6 +248,7 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
         _ws_root, _rid = str(ctx.ws.root), getattr(ctx, "run_id", "")
         _writer = lambda content, tags: _store.add_memory(_ws_root, content, tags, _rid)  # noqa: E731
     _write_tools = bool(role == "coder" and getattr(ctx, "coder_write_tools", False))
+    cancel_event = getattr(ctx, "cancel", None)
     if role in ("planner", "coder") and getattr(ctx, "ws", None) is not None \
             and ("read" in granted or _writer is not None or _write_tools):
         from ..agent_tools import build_read_toolset
@@ -270,7 +272,6 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                        "(conventions, gotchas, decisions) worth recalling in future runs. "
                        "Use it sparingly, one fact per call.")
     history = getattr(ctx, "message_history", None) or []
-    cancel_event = getattr(ctx, "cancel", None)
     event_handler = (_make_tool_event_handler(getattr(ctx, "run_id", None))
                      if observability.has_event_sinks() else None)
     fallback_model = getattr(agent_def, "fallback_model", None)

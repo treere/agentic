@@ -66,6 +66,29 @@ def strip_prefix(model: str) -> str:
     return model
 
 
+# Known custom-gateway quirks by stripped model-name prefix (ModelProfile kwargs).
+# The muse-ember gateway rejects named/forced tool_choice (structured output)
+# but accepts auto tool calls with prompted output — verified live. Absence of
+# a match means "unknown gateway": the empirical probe ladder decides.
+_CUSTOM_PROFILES: dict[str, dict] = {
+    "muse-ember": {"supports_forced_tool_choice": False,
+                   "default_structured_output_mode": "prompted"},
+}
+
+
+def profile_for_custom(model):
+    """ModelProfile for a known custom gateway model, or None if unlisted."""
+    if not is_custom(model):
+        return None
+    name = strip_prefix(model)
+    for prefix, kwargs in _CUSTOM_PROFILES.items():
+        if name.startswith(prefix):
+            from pydantic_ai.profiles import ModelProfile
+
+            return ModelProfile(**kwargs)
+    return None
+
+
 def _base_url() -> str:
     return ((env_get("DEV_SWARM_API_BASE") or "").strip()
             or (env_get("OPENCODE_GO_API_BASE") or "").strip())
@@ -133,22 +156,14 @@ def run_custom_text(output_type: type, system: str, prompt: str, model: str,
                     session_id: str | None = None, usage_sink: list | None = None,
                     message_history: list | None = None, history_sink: list | None = None,
                     cancellation_token=None, usage_limits=None, fallback_model=None):
-    """Run a custom-endpoint model without tool calling (many gateways only
-    accept tool_choice="auto"): ask for JSON matching the output schema and
-    validate it. Returns the validated object, or None when unparsable."""
-    import json
-    import re
+    """Run a custom-endpoint model with PromptedOutput (JSON text validated by
+    the framework, with its own retries). Returns the validated object, or
+    None when unparsable. Agents that still return raw text (legacy fakes)
+    fall through to the regex+TypeAdapter parse."""
+    from pydantic_ai import PromptedOutput
 
-    from pydantic import TypeAdapter
-
-    schema = TypeAdapter(output_type).json_schema()
-    instruction = (
-        system
-        + "\n\nRespond with ONLY a JSON object matching this schema, no other text:\n"
-        + json.dumps(schema)
-    )
-    agent = build_agent(str, instruction, model, session_id=session_id,
-                        fallback_model=fallback_model)
+    agent = build_agent(PromptedOutput(output_type), system, model,
+                        session_id=session_id, fallback_model=fallback_model)
     result = agent.run_sync(prompt, message_history=message_history or None,
                             cancellation_token=cancellation_token,
                             usage_limits=usage_limits)
@@ -158,13 +173,20 @@ def run_custom_text(output_type: type, system: str, prompt: str, model: str,
         u = usage_tuple(result)
         if u is not None:
             usage_sink.append(u)
-    text = (result.output or "").strip()
-    match = re.search(r"\{.*\}", text, re.S)
-    candidate = match.group(0) if match else text
-    try:
-        return TypeAdapter(output_type).validate_json(candidate)
-    except Exception:
-        return None
+    out = result.output
+    if isinstance(out, str):
+        import re
+
+        from pydantic import TypeAdapter
+
+        text = out.strip()
+        match = re.search(r"\{.*\}", text, re.S)
+        candidate = match.group(0) if match else text
+        try:
+            return TypeAdapter(output_type).validate_json(candidate)
+        except Exception:
+            return None
+    return out
 
 
 def _llm_timeout() -> float:
@@ -234,14 +256,16 @@ def build_agent(output_type: type, system: str, model: str, toolsets: list | Non
     client = AsyncOpenAI(base_url=base_url, api_key=api_key, default_headers=headers,
                          timeout=_llm_timeout(), max_retries=1)
     provider = OpenAIProvider(openai_client=client)
+    profile = profile_for_custom(model)
+    model_extra = {"profile": profile} if profile is not None else {}
     if _wire() == "responses":
         from pydantic_ai.models.openai import OpenAIResponsesModel  # type: ignore
 
-        instance = OpenAIResponsesModel(name, provider=provider)
+        instance = OpenAIResponsesModel(name, provider=provider, **model_extra)
     else:
         from pydantic_ai.models.openai import OpenAIChatModel  # type: ignore
 
-        instance = OpenAIChatModel(name, provider=provider)
+        instance = OpenAIChatModel(name, provider=provider, **model_extra)
     from pydantic_ai import Agent  # type: ignore
 
     extra = {"deps_type": deps_type} if deps_type is not None else {}

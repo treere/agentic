@@ -55,7 +55,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, record: dict, exc: BaseException |
         if output_type is str:
             return _FakeTextAgent(record)
         if isinstance(output_type, PromptedOutput):
-            return _FakePromptedAgent(record, prompted_exc)
+            # stage-2 prompted attempt carries toolsets; the run_custom_text
+            # fallback builds the same output_type without any toolsets
+            return _FakePromptedAgent(record, prompted_exc if kwargs.get("toolsets") else None)
         return _FakeStructuredAgent(record, exc)
 
     monkeypatch.setattr(llm_mod, "build_agent", fake_build_agent)
@@ -76,14 +78,15 @@ def test_compat_failure_degrades_through_stages_and_is_remembered(monkeypatch: p
     record = _install(monkeypatch, {}, exc, prompted_exc=exc)
     out = try_llm(_R, "sys", "hi", "custom:probe-a", toolsets=[object()])
     assert out == _R(answer="OK")  # completed via text path after both stages
-    assert record["structured_calls"] == 1 and record["prompted_calls"] == 1
+    # prompted_calls: stage-2 attempt + the text-fallback build (also prompted, no toolsets)
+    assert record["structured_calls"] == 1 and record["prompted_calls"] == 2
     assert "custom:probe-a" in llm_mod.STRUCTURED_UNSUPPORTED
     assert "custom:probe-a" in llm_mod.TOOLS_UNSUPPORTED
     # second call: no re-probe at either stage, straight to text
     out2 = try_llm(_R, "sys", "hi", "custom:probe-a", toolsets=[object()])
     assert out2 == _R(answer="OK")
-    assert record["structured_calls"] == 1 and record["prompted_calls"] == 1
-    assert record["text_calls"] == 2
+    assert record["structured_calls"] == 1 and record["prompted_calls"] == 3
+    assert record.get("text_calls", 0) == 0  # fallback builds are prompted agents now
 
 
 def test_prompted_stage_succeeds_after_structured_rejection(monkeypatch: pytest.MonkeyPatch):
@@ -140,3 +143,41 @@ def test_probe_success_uses_tools_path(monkeypatch: pytest.MonkeyPatch):
     assert record["structured_calls"] == 1
     assert record.get("text_calls", 0) == 0
     assert "custom:probe-f" not in llm_mod.TOOLS_UNSUPPORTED
+
+
+def test_profile_registry_matches_known_gateway():
+    assert llm_mod.profile_for_custom("custom:muse-ember-1.1")["supports_forced_tool_choice"] is False
+    assert llm_mod.profile_for_custom("custom:muse-ember-1.1")["default_structured_output_mode"] == "prompted"
+    assert llm_mod.profile_for_custom("custom:other-model") is None
+    assert llm_mod.profile_for_custom("openai:gpt-4o") is None
+
+
+def test_profiled_model_skips_structured_stage(monkeypatch):
+    record = _install(monkeypatch, {}, None, prompted_exc=None)
+    out = try_llm(_R, "sys", "hi", "custom:muse-ember-9", toolsets=[object()])
+    assert out == _R(answer="OK")
+    assert record.get("structured_calls", 0) == 0  # profiled: straight to prompted
+    assert record["prompted_calls"] == 1
+    assert record.get("text_calls", 0) == 0
+
+
+def test_run_custom_text_uses_prompted_output(monkeypatch):
+    from types import SimpleNamespace as _NS
+
+    from pydantic_ai import PromptedOutput
+
+    seen: dict = {}
+
+    def fake_build(output_type, system, model, **kwargs):
+        seen["output_type"] = output_type
+
+        class _A:
+            def run_sync(self, prompt, **kw):
+                return _NS(output=_R(answer="OK"), all_messages=lambda: [])
+
+        return _A()
+
+    monkeypatch.setattr(llm_mod, "build_agent", fake_build)
+    out = llm_mod.run_custom_text(_R, "sys", "hi", "custom:muse-ember-9")
+    assert isinstance(seen["output_type"], PromptedOutput)
+    assert out == _R(answer="OK")

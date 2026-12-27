@@ -250,3 +250,36 @@ def test_mcp_plus_custom_warns_and_uses_text(monkeypatch):
     out = base_mod.run_agent_llm(ctx, R, "hi", "sys")
     assert out == R(answer="OK")
     assert any("mcp" in w.lower() for w in ctx.runtime_warnings)
+
+
+def test_run_agent_llm_planner_read_tools_no_unbound_cancel(tmp_path, monkeypatch):
+    import threading
+
+    import dev_swarm.agents.base as base_mod
+    from pydantic import BaseModel
+
+    from dev_swarm.workspace import Workspace
+
+    class R(BaseModel):
+        answer: str
+
+    seen: dict = {}
+
+    def fake_try_llm(output_type, system, prompt, model, **kwargs):
+        seen.update(kwargs)
+        return R(answer="OK")
+
+    monkeypatch.setattr(base_mod, "try_llm", fake_try_llm)
+    ws = Workspace(str(tmp_path))
+    cancel = threading.Event()
+    ctx = base_mod.AgentContext(
+        ws=ws, config=base_mod.RunConfig(model="custom:muse-ember-9"),
+        run_id="r1", task="t", cancel=cancel,
+        agent_def=SimpleNamespace(role="planner", tools=["read"], mcp=[],
+                                  skill_docs={}, system_prompt="", model=None,
+                                  fallback_model=None, native_tools="auto"),  # type: ignore[arg-type]
+    )
+    out = base_mod.run_agent_llm(ctx, R, "hi", "sys")
+    assert out == R(answer="OK")
+    assert seen["toolsets"]  # read toolset was built (this path used cancel_event)
+    assert seen["cancel_event"] is cancel
