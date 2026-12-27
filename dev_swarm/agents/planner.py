@@ -48,9 +48,11 @@ def make_plan(ctx: AgentContext) -> Plan:
             files = tools_fs.list_files(ctx.ws)[:50]
         except Exception:
             files = []
+        pack = getattr(ctx, "context_pack", "") or ""
+        listing = pack if pack else "\n".join(files)
         prompt = (
             f"Task: {ctx.task}\n\nWorkspace files (up to 50):\n"
-            + "\n".join(files)
+            + listing
             + "\n\nReturn a plan: summary, kind (one of: bugfix, feature, refactor, docs, chore), "
               "steps, files_to_touch."
         )

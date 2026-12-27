@@ -212,6 +212,9 @@ def review(
             "Test files may only gain new tests: reject any change that modifies "
             "or deletes existing test lines."
         )
+        pack = getattr(ctx, "context_pack", "") or ""
+        if pack:
+            prompt += f"\nRepo context pack:\n{pack[:3000]}"
         extra = getattr(ctx, "extra_context", "") or ""
         if extra:
             prompt += f"\nOther recent step outputs:\n{extra}"

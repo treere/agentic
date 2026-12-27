@@ -32,3 +32,10 @@ The system SHALL assemble per-role briefs (coder: plan + latest review verdict w
 - **WHEN** command output contains secret-looking values
 - **THEN** the briefed text is redacted like other telemetry
 
+### Requirement: Shared context pack per run
+The run context SHALL carry one bounded context pack (file tree plus planner-declared files_to_touch contents, capped and redacted), built once and consumed by planner prompt, coder brief, and reviewer prompt.
+
+#### Scenario: Pack built after planning
+- **WHEN** the planner declares files_to_touch
+- **THEN** later roles receive those contents from the pack without re-reading the files
+

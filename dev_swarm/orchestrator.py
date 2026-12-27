@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from . import tools_cmd, tools_git
+from . import tools_cmd, tools_fs, tools_git
 from .agents import coder, integrator, planner, reviewer, tester
 from .agents.base import AgentContext
 from .config import REQUIRED_TOOLS, PipelineConfig, StepDef, effective_base_branch, effective_worktree, eval_when, load_pipeline, resolve_pipeline
@@ -101,6 +101,25 @@ class _RunContext:
     failure_fingerprints: dict[str, str] = field(default_factory=dict)  # step -> last failure fingerprint
     failure_counts: dict[str, int] = field(default_factory=dict)  # step -> identical-failure streak
     risk: str = "unknown"  # assessed by reviewer; "unknown" until then
+    pack: str = ""  # shared context pack built after planning
+
+
+def _build_context_pack(ws: Workspace, files_to_touch: list[str]) -> str:
+    """Bounded shared repo context: pruned file tree + declared files' contents."""
+    parts: list[str] = []
+    try:
+        tree = tools_fs.list_files(ws)[:200]
+    except Exception:
+        tree = []
+    if tree:
+        parts.append("Repository files:\n" + "\n".join(tree)[:3000])
+    for rel in (files_to_touch or [])[:5]:
+        try:
+            content = tools_fs.read_file(ws, rel)[:3000]
+        except Exception:
+            continue
+        parts.append(f"--- {rel}\n{redact(content)}")
+    return "\n\n".join(parts)[:8000]
 
 
 def _trim_history(hist: list, max_turns: int = 20) -> None:
@@ -262,6 +281,8 @@ def _run_agent_step(
             return StepOutcome(ok=False, feedback="planner produced no plan", fail_prefix=prefix)
         run_ctx.plan = plan
         result.plan = plan
+        if not run_ctx.pack:
+            run_ctx.pack = _build_context_pack(ctx.ws, plan.files_to_touch)
         if getattr(ctx.config, "task_kind", "auto") == "auto" and plan.kind != run_ctx.kind:
             run_ctx.kind = plan.kind
             event(ctx.run_id, "classified", **ClassifiedEvent(task_kind=plan.kind, source="planner").model_dump(exclude_none=True))
@@ -408,6 +429,8 @@ def build_coder_brief(run_ctx: _RunContext) -> str:
         sections.append(f"Latest failure: {run_ctx.feedback}")
     if run_ctx.memory_digest:
         sections.append(f"Project history (recent runs in this repo):\n{run_ctx.memory_digest}")
+    if run_ctx.pack:
+        sections.append(f"Repository context:\n{run_ctx.pack[:3000]}")
     v = run_ctx.verdict
     if v is not None and not v.approved:
         block = f"Latest review verdict: REJECTED\n{v.comments[:1000]}"
@@ -667,7 +690,8 @@ def run_pipeline(
                                    base_branch=eff_base,
                                    commit_to_base=pipeline.project.commit_to_base,
                                    coder_check=pipeline.project.coder_check,
-                                   coder_write_tools=pipeline.project.coder_write_tools)
+                                   coder_write_tools=pipeline.project.coder_write_tools,
+                                   context_pack=run_ctx.pack)
                 go(_step_phase(step, pipeline))
                 _t0 = time.monotonic()
                 _usage0 = len(getattr(ctx, "token_usage", None) or [])

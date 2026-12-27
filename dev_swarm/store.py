@@ -88,6 +88,9 @@ class RunStore:
     def interrupt_stale_runs(self, current_pid: int, started_before: str) -> int:
         """Mark RUNNING rows whose owner process is gone as INTERRUPTED.
 
+        QUEUED rows are deliberately excluded: the Executor re-enqueues
+        them at startup (see Executor._resume_queued).
+
         A row is stale when its recorded owner pid differs from *current_pid*
         and that pid is no longer alive, or (legacy rows with no pid) it was
         created before this process started. Rows owned by a live pid (e.g.
@@ -106,7 +109,7 @@ class RunStore:
 
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT run_id, owner_pid, created_at FROM runs WHERE outcome IN ('RUNNING', 'QUEUED')"
+                "SELECT run_id, owner_pid, created_at FROM runs WHERE outcome = 'RUNNING'"
             ).fetchall()
             stale = [r["run_id"] for r in rows
                      if (r["owner_pid"] and r["owner_pid"] != current_pid and not _alive(r["owner_pid"]))

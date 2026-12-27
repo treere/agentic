@@ -43,6 +43,7 @@ class AgentContext:
     commit_to_base: bool = False  # project policy: commit directly on current branch
     coder_check: list = field(default_factory=list)  # project check argv for the run_check tool (coder only)
     coder_write_tools: bool = False  # project opt-in: coder may write via native write_file tool
+    context_pack: str = ""  # shared per-run repo context (tree + declared files), built after planning
 
 
 def _warn(ctx: AgentContext, message: str) -> None:
@@ -77,6 +78,10 @@ def _make_tool_event_handler(run_id: str | None):
         return None
     from pydantic_ai.messages import FunctionToolCallEvent, FunctionToolResultEvent
 
+    import time as _time
+
+    _state = {"tools": 0, "t0": _time.monotonic()}
+
     async def _handler(ctx, stream) -> None:
         async for ev in stream:
             if isinstance(ev, FunctionToolCallEvent):
@@ -84,6 +89,11 @@ def _make_tool_event_handler(run_id: str | None):
                 observability.event(run_id, "tool_call", tool=part.tool_name,
                                     call_id=part.tool_call_id,
                                     args=str(getattr(part, "args", ""))[:300])
+                _state["tools"] += 1
+                if _state["tools"] % 10 == 0:
+                    observability.event(
+                        run_id, "progress", tool_calls=_state["tools"],
+                        elapsed_ms=int((_time.monotonic() - _state["t0"]) * 1000))
             elif isinstance(ev, FunctionToolResultEvent):
                 part = ev.part
                 observability.event(run_id, "tool_result", tool=part.tool_name,

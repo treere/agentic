@@ -46,6 +46,125 @@ class Executor:
             for i in range(max(1, pool_size))]
         for w in self._workers:
             w.start()
+        self._resume_queued()
+
+
+    def _prepare_env_snapshot(self, key: str) -> dict:
+        """Snapshot workspace .env values and register secrets for redaction."""
+        from .dotenv import snapshot_env
+
+        snapshot = snapshot_env(None, key)
+        # Exact-value redaction for this workspace's secrets: pattern-based
+        # redaction alone misses values printed without a `key=` label.
+        for secret_value in snapshot.values():
+            add_secret(secret_value)
+        # The snapshot excludes keys present in the real environment — the
+        # common deploy style (exported API key) — so register those too.
+        for env_name, env_value in os.environ.items():
+            if _SECRET_KEY_RE.search(env_name):
+                add_secret(env_value)
+        return snapshot
+
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
+    def _resume_queued(self) -> None:
+        """Re-enqueue QUEUED rows left by a dead previous process (startup).
+
+        Params are rebuilt from the stored submit request (pipeline
+        re-resolved, env snapshot and memory digest rebuilt). Rows owned
+        by a still-live pid are skipped; corrupt rows are interrupted.
+        """
+        try:
+            rows = self.store.list_runs_filtered(outcome="QUEUED", limit=100000)
+        except Exception:
+            return
+        for row in reversed(rows):  # created_at desc -> FIFO asc
+            run_id = row["run_id"]
+            owner_pid = int(row.get("owner_pid") or 0)
+            if owner_pid and owner_pid != os.getpid() and self._pid_alive(owner_pid):
+                continue  # owned by a live process sharing this store
+            req = self.store.get_request(run_id)
+            if not req or not req.get("task") or not req.get("workspace_dir"):
+                self.store.append_event(run_id, "interrupted",
+                                        {"note": "queued run lost its submit parameters (restart)"})
+                self.store.update_run(run_id, {
+                    "outcome": "INTERRUPTED", "phase": "failed",
+                    "error": "queued run lost its submit parameters (restart)"})
+                continue
+            try:
+                ws = Workspace(req["workspace_dir"])
+                key = str(ws.root)
+                config = RunConfig(
+                    max_iterations=req.get("max_iterations", 3),
+                    max_tokens=req.get("max_tokens", 0),
+                    tool_calls_limit=req.get("tool_calls_limit", 100),
+                    request_limit=req.get("request_limit"),
+                    command_timeout=req.get("command_timeout", 120.0),
+                    allow_push=req.get("allow_push", False),
+                    open_pr=req.get("open_pr", False),
+                    worktree=req.get("worktree", False),
+                    skip_approvals=req.get("skip_approvals", False),
+                    task_kind=req.get("task_kind", "auto"),
+                    pipeline_name=req.get("pipeline_name", ""),
+                    stall_gate_after=req.get("stall_gate_after", 0),
+                    base_branch=req.get("base_branch", ""),
+                    model=req.get("model"),
+                )
+                if self.pipeline is not None:
+                    pipe, source = self.pipeline, self.pipeline_source
+                elif config.pipeline_name:
+                    pipe, source = resolve_pipeline(None, key, pipeline_name=config.pipeline_name)
+                else:
+                    pipe, source = resolve_pipeline(None, key)
+                eff_wt = effective_worktree(bool(config.worktree), pipe)
+                eff_base = effective_base_branch(str(config.base_branch or ""), pipe)
+                if eff_base:
+                    from . import tools_git
+
+                    if not tools_git.branch_exists(ws, eff_base):
+                        raise ValueError(f"base branch not found: {eff_base}")
+                from .memory import build_digest
+
+                env_snapshot = self._prepare_env_snapshot(key)
+                memory_digest = build_digest(self.store, key, task=req["task"])
+                token = threading.Event()
+                waiter = lambda rid, step: self._wait_approval(  # noqa: E731
+                    rid, step, bool(config.skip_approvals))
+                params = {
+                    "run_id": run_id, "task": req["task"], "workspace": key,
+                    "config": config, "roles": None, "pipeline": pipe,
+                    "cancel": token, "pipeline_source": source,
+                    "env_snapshot": env_snapshot, "memory_digest": memory_digest,
+                    "lock_key": f"{key}#wt:{run_id}" if eff_wt else key,
+                    "approval_waiter": waiter,
+                    "enqueued_at": row.get("created_at") or "",
+                }
+            except Exception as exc:
+                self.store.append_event(run_id, "interrupted",
+                                        {"note": f"restart resume failed: {exc}"})
+                self.store.update_run(run_id, {
+                    "outcome": "INTERRUPTED", "phase": "failed",
+                    "error": f"queued run could not be resumed (restart): {exc}"})
+                continue
+            with self._cond:
+                if run_id in self._pending_params:
+                    continue
+                self._tokens[run_id] = token
+                self._pending_params[run_id] = params
+                self._pending.append(run_id)
+                self._cond.notify_all()
+            self.store.update_run(run_id, {"pipeline_source": source})
+            event(run_id, "queued_resumed", workspace=key)
 
     def submit(
         self, task: str, workspace_dir: str, config: RunConfig | None = None,
@@ -61,20 +180,7 @@ class Executor:
             if used >= self._daily_token_budget:
                 raise ValueError(
                     f"daily token budget exceeded for {key} ({used}/{self._daily_token_budget} tokens today)")
-        # Secrets travel with the project: workspace .env (plus explicit file
-        # at the CLI layer) is loaded before the run. Real env always wins.
-        from .dotenv import snapshot_env
-
-        env_snapshot = snapshot_env(None, key)
-        # Exact-value redaction for this workspace's secrets: pattern-based
-        # redaction alone misses values printed without a `key=` label.
-        for secret_value in env_snapshot.values():
-            add_secret(secret_value)
-        # The snapshot excludes keys present in the real environment — the
-        # common deploy style (exported API key) — so register those too.
-        for env_name, env_value in os.environ.items():
-            if _SECRET_KEY_RE.search(env_name):
-                add_secret(env_value)
+        env_snapshot = self._prepare_env_snapshot(key)
         from .memory import build_digest
 
         memory_digest = build_digest(self.store, key, task=task)

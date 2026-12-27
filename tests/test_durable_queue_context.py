@@ -1,0 +1,152 @@
+"""Durable queue resume, shared context pack, throttled progress events."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+import time
+from pathlib import Path
+
+from dev_swarm import observability
+from dev_swarm.agents.base import _make_tool_event_handler
+from dev_swarm.config import load_pipeline
+from dev_swarm.executor import Executor
+from dev_swarm.models import CodeChange, Plan, RunConfig
+from dev_swarm.orchestrator import Roles, run_pipeline
+from dev_swarm.store import RunStore
+
+PLAN_ONLY = """
+[[agents]]
+name = "planner"
+role = "planner"
+
+[[agents]]
+name = "coder"
+role = "coder"
+
+[[steps]]
+name = "plan"
+uses = "agent.planner"
+
+[[steps]]
+name = "implement"
+uses = "agent.coder"
+
+[done_when]
+plan = true
+tests_passed = false
+approved = false
+committed = false
+"""
+
+
+def _repo(tmp_path: Path, pipeline: str = PLAN_ONLY, name: str = "r") -> Path:
+    d = tmp_path / name
+    (d / ".devswarm").mkdir(parents=True)
+    subprocess.run(["git", "init", "-qb", "main"], cwd=d, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t.t"], cwd=d, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=d, check=True)
+    (d / "app.py").write_text("MARKER_PACK_CONTENT = 42\n")
+    (d / ".devswarm" / "pipeline.toml").write_text(pipeline)
+    subprocess.run(["git", "add", "-A"], cwd=d, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=d, check=True)
+    return d
+
+
+def _wait_outcome(store: RunStore, run_id: str, timeout: float = 30.0) -> dict:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        row = store.get_run(run_id)
+        if row and row["outcome"] not in ("RUNNING", "QUEUED"):
+            return row
+        time.sleep(0.1)
+    raise AssertionError(f"run {run_id} never finished: {store.get_run(run_id)}")
+
+
+def test_queued_resume_after_restart(tmp_path: Path):
+    repo = _repo(tmp_path)
+    store = RunStore(tmp_path / "db.sqlite")
+    attach_events: list = []
+    observability.add_event_sink(lambda rid, kind, payload: attach_events.append((rid, kind)))
+    store.create_run("deadq1", "resume me", str(repo.resolve()),
+                     owner_pid=999999, outcome="QUEUED")
+    store.save_request("deadq1", {"task": "resume me", "workspace_dir": str(repo),
+                                  "pipeline_source": "project:x"})
+    ex = Executor(store)  # startup resume happens in __init__
+    try:
+        row = _wait_outcome(store, "deadq1")
+        assert row["outcome"] == "DONE"
+        kinds = [k for rid, k in attach_events if rid == "deadq1"]
+        assert "queued_resumed" in kinds
+    finally:
+        ex.shutdown()
+
+
+def test_corrupt_queued_row_interrupted_at_startup(tmp_path: Path):
+    repo = _repo(tmp_path, name="corrupt")
+    store = RunStore(tmp_path / "db2.sqlite")
+    store.create_run("badq1", "t", str(repo.resolve()), owner_pid=999999, outcome="QUEUED")
+    ex = Executor(store)
+    try:
+        row = store.get_run("badq1")
+        assert row["outcome"] == "INTERRUPTED"
+        assert "lost its submit parameters" in row["error"]
+    finally:
+        ex.shutdown()
+
+
+def test_live_owner_queued_row_not_resumed(tmp_path: Path):
+    repo = _repo(tmp_path, name="live")
+    store = RunStore(tmp_path / "db3.sqlite")
+    sleeper = subprocess.Popen(["sleep", "30"])
+    try:
+        store.create_run("liveq1", "t", str(repo.resolve()),
+                         owner_pid=sleeper.pid, outcome="QUEUED")
+        store.save_request("liveq1", {"task": "t", "workspace_dir": str(repo)})
+        ex = Executor(store)
+        try:
+            time.sleep(0.5)
+            assert store.get_run("liveq1")["outcome"] == "QUEUED"  # skipped: owner alive
+        finally:
+            ex.shutdown()
+    finally:
+        sleeper.kill()
+
+
+def test_context_pack_reaches_coder_brief(tmp_path: Path):
+    d = _repo(tmp_path, name="pack")
+    captured: dict = {}
+
+    def code(ctx, plan, fb):
+        captured["brief"] = fb
+        return CodeChange(summary="c", changed_files=[])
+
+    roles = Roles(plan=lambda ctx: Plan(summary="p", files_to_touch=["app.py"]), code=code)
+    result = run_pipeline("t", str(d), RunConfig(), load_pipeline(d / ".devswarm" / "pipeline.toml"),
+                          roles=roles)
+    assert result.outcome == "DONE", result.error
+    assert "MARKER_PACK_CONTENT" in captured["brief"]
+    assert "app.py" in captured["brief"]
+
+
+def test_progress_events_throttled():
+    from pydantic_ai.messages import FunctionToolCallEvent, ToolCallPart
+
+    captured: list[tuple[str, dict]] = []
+    observability.add_event_sink(lambda rid, kind, payload: captured.append((kind, payload)))
+    handler = _make_tool_event_handler("run-progress-1")
+    assert handler is not None
+
+    async def stream():
+        for i in range(12):
+            yield FunctionToolCallEvent(
+                part=ToolCallPart(tool_name="read_file", args={"path": "a"}, tool_call_id=str(i)),
+                args_valid=True)
+
+    asyncio.run(handler(None, stream()))
+    progress = [p for k, p in captured if k == "progress"]
+    assert len(progress) == 1  # only at the 10th tool call
+    assert progress[0]["tool_calls"] == 10
+    assert "elapsed_ms" in progress[0]
+    assert os.getpid() > 0  # silence unused-import style checkers

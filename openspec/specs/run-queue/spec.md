@@ -64,11 +64,31 @@ A queued run MAY be promoted to the head of its own workspace's queue (behind an
 - **WHEN** an operator promotes the third queued run for a workspace
 - **THEN** it becomes next to start for that workspace, ahead of the other two
 
-
-
 ### Requirement: Execution duration excludes queue wait
 Runs SHALL record `started_at` when execution begins (QUEUED -> RUNNING transition). Displayed/aggregated execution durations SHALL be computed from `started_at` (falling back to `created_at` for legacy rows), while age continues to measure from submission. Queue wait (started_at - created_at) SHALL be derivable from the same fields.
 
 #### Scenario: Queued run latency split
 - **WHEN** a run waits 60s in queue then executes for 10s
 - **THEN** its reported execution duration is 10s, not 70s, and the queue wait is visible separately
+
+### Requirement: Queued runs survive service restart
+At startup, QUEUED rows owned by a dead process SHALL be re-enqueued (params reconstructed from stored requests) in original submission order instead of being interrupted. RUNNING rows SHALL still be marked INTERRUPTED.
+
+#### Scenario: Restart with pending queue
+- **WHEN** the service restarts with QUEUED rows from the previous process
+- **THEN** those runs execute after restart in their original order
+
+#### Scenario: Corrupt stored request
+- **WHEN** a dead-process QUEUED row has no usable stored request
+- **THEN** it is marked INTERRUPTED with an explanatory error
+
+### Requirement: Shared per-run context pack
+The run SHALL build one bounded context pack (file tree + planner-declared files' contents, capped and redacted) consumed by planner, coder brief and reviewer prompt instead of each role re-listing the repo.
+
+#### Scenario: Coder brief carries the pack
+- **WHEN** the planner declares files_to_touch
+- **THEN** the coder brief includes those files' capped contents without new tool reads
+EOF
+cat > /tmp/dq2.py << 'PY'
+PY
+
