@@ -36,7 +36,10 @@ def synthesize_change(ws) -> CodeChange:
             files.append(path)
 
     try:
-        for line in tools_git.status(ws).splitlines():
+        # Raw porcelain (not tools_git.status, whose strip() would eat the
+        # leading space of the first XY line and corrupt its path).
+        proc = tools_git._git(ws, "status", "--porcelain")
+        for line in proc.stdout.splitlines():
             path = line[3:].strip() if len(line) > 3 else line.strip()
             if " -> " in path:  # rename entries: take the new path
                 path = path.split(" -> ")[-1]

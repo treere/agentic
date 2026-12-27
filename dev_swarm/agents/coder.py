@@ -100,6 +100,19 @@ def apply_changes(ctx: AgentContext, plan: Plan, feedback: str = "") -> CodeChan
             for path in order:
                 tools_fs.validate_write_path(ctx.ws, path)
             changed = [tools_fs.write_file(ctx.ws, path, pending[path]) for path in order]
+        else:
+            changed = []
+        if getattr(ctx, "coder_write_tools", False):
+            # Tool-mode: the model may already have written files natively;
+            # derive the change set from git (union with structured edits).
+            from .reviewer import synthesize_change
+
+            tool_changed = synthesize_change(ctx.ws).changed_files
+            merged = changed + [p for p in tool_changed if p not in changed]
+            if merged:
+                summary = llm.summary if llm is not None and llm.summary else "applied via write tools"
+                return CodeChange(summary=summary, changed_files=merged)
+        if llm is not None and changed:
             return CodeChange(summary=llm.summary, changed_files=changed)
         # Fallback without a model: record the task trail so the run is observable.
         rel = "AGENT_RUN.md"

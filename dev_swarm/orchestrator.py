@@ -666,7 +666,8 @@ def run_pipeline(
                                    auto_merge_below=pipeline.project.auto_merge_below,
                                    base_branch=eff_base,
                                    commit_to_base=pipeline.project.commit_to_base,
-                                   coder_check=pipeline.project.coder_check)
+                                   coder_check=pipeline.project.coder_check,
+                                   coder_write_tools=pipeline.project.coder_write_tools)
                 go(_step_phase(step, pipeline))
                 _t0 = time.monotonic()
                 _usage0 = len(getattr(ctx, "token_usage", None) or [])

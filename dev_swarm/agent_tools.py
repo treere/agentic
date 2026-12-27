@@ -92,6 +92,19 @@ def make_remember_tool(writer):
     return remember
 
 
+def write_file(ctx: RunContext[Workspace], path: str, content: str) -> str:
+    """Write a text file in the workspace (bounded 100000 chars; .git and escapes rejected)."""
+    if len(content) > 100_000:
+        raise ModelRetry(f"content too large ({len(content)} chars, max 100000); split the write")
+    try:
+        target = tools_fs.validate_write_path(ctx.deps, path)
+    except Exception as exc:
+        raise ModelRetry(str(exc)) from exc
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content)
+    return f"wrote {path} ({len(content)} chars)"
+
+
 def make_run_check_tool(check_argv: list[str], timeout: float, cancel_event=None):
     """Build the `run_check` tool: run the project check argv, return bounded tail."""
     argv = list(check_argv)
@@ -109,7 +122,8 @@ def make_run_check_tool(check_argv: list[str], timeout: float, cancel_event=None
 
 def build_read_toolset(writer=None, include_read: bool = True,
                        check_argv: list[str] | None = None,
-                       check_timeout: float = 120.0, cancel_event=None) -> FunctionToolset[Workspace]:
+                       check_timeout: float = 120.0, cancel_event=None,
+                       write_tools: bool = False) -> FunctionToolset[Workspace]:
     """Fresh toolset bound to deps=Workspace at call time.
 
     Read tools are included when *include_read*; the `remember` write-back
@@ -121,4 +135,6 @@ def build_read_toolset(writer=None, include_read: bool = True,
         tools.append(make_remember_tool(writer))
     if check_argv:
         tools.append(make_run_check_tool(check_argv, check_timeout, cancel_event))
+    if write_tools:
+        tools.append(write_file)
     return FunctionToolset(tools)

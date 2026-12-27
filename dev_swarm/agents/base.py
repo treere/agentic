@@ -42,6 +42,7 @@ class AgentContext:
     base_branch: str = ""  # effective base branch for auto-merge targeting
     commit_to_base: bool = False  # project policy: commit directly on current branch
     coder_check: list = field(default_factory=list)  # project check argv for the run_check tool (coder only)
+    coder_write_tools: bool = False  # project opt-in: coder may write via native write_file tool
 
 
 def _warn(ctx: AgentContext, message: str) -> None:
@@ -235,8 +236,9 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
     if _store is not None and getattr(ctx, "ws", None) is not None:
         _ws_root, _rid = str(ctx.ws.root), getattr(ctx, "run_id", "")
         _writer = lambda content, tags: _store.add_memory(_ws_root, content, tags, _rid)  # noqa: E731
+    _write_tools = bool(role == "coder" and getattr(ctx, "coder_write_tools", False))
     if role in ("planner", "coder") and getattr(ctx, "ws", None) is not None \
-            and ("read" in granted or _writer is not None):
+            and ("read" in granted or _writer is not None or _write_tools):
         from ..agent_tools import build_read_toolset
 
         _check_argv = list(getattr(ctx, "coder_check", None) or []) if role == "coder" else []
@@ -244,11 +246,15 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
             writer=_writer, include_read="read" in granted,
             check_argv=_check_argv or None,
             check_timeout=float(getattr(ctx.config, "command_timeout", 120.0) or 120.0),
-            cancel_event=cancel_event)]
+            cancel_event=cancel_event, write_tools=_write_tools)]
         deps = getattr(ctx, "ws", None)
         if _check_argv:
             system += ("\n\nYou have a `run_check` tool that runs the project check "
                        "command; use it to verify your work before finishing.")
+        if _write_tools:
+            system += ("\n\nYou have a `write_file` tool: write changes incrementally, "
+                       "then verify with run_check if available and fix issues before finishing. "
+                       "Your structured output then only needs a summary (edits/files may be empty).")
         if _writer is not None:
             system += ("\n\nYou have a `remember` tool: record durable repo facts "
                        "(conventions, gotchas, decisions) worth recalling in future runs. "
