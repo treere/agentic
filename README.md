@@ -8,7 +8,7 @@ Pipeline: `PLAN → IMPLEMENT → TEST → REVIEW → INTEGRATE → DONE`, with 
 
 ## Setup
 
-Requires Python ≥ 3.10 and git.
+Requires Python ≥ 3.11 and git.
 
 ```bash
 pip install -e ".[dev]"
@@ -100,6 +100,13 @@ HTTP endpoints (same contracts, JSON):
 | `DELETE` | `/runs/{id}` | cancel an active run (`202` winding down, `404`, `409`) |
 | `GET` | `/runs/events` | multiplexed live stream of the runs list (replaces list polling; `?workspace=` scopes it) |
 | `GET` | `/projects` | discovered projects (scan of allowed roots + history) with run summaries |
+| `GET` | `/projects/{id}/config` | effective project config (secret-redacted) + component files |
+| `GET`/`DELETE` | `/projects/{id}/memory[/{entry_id}]` | list project memory entries / delete one |
+| `POST` | `/runs/{id}/retry` | resubmit a finished run with its stored parameters (`202`) |
+| `POST` | `/runs/{id}/approve` | resolve a human approval gate |
+| `GET` | `/queue` | queued runs (per-workspace FIFO backlog) |
+| `POST` | `/runs/{id}/promote` | move a queued run to the front of its workspace queue |
+| `GET` | `/health` | liveness + executor stats |
 | `GET` | `/` | dashboard + `/styles.css`, `/app.js` (no build, no dependencies) |
 
 The dashboard: top bar with live connection dot and Projects/Runs tabs,
@@ -108,7 +115,8 @@ per-project view (its runs only + New task scoped to it), runs view (search,
 status chips, relative times, durations), run detail with phase stepper and
 Overview/Events/Diff tabs (live tail with autoscroll and kind filter, copy
 buttons), submit modal (project picker or locked project context), inline
-retry/cancel with toasts, dark/light toggle.
+retry/cancel with toasts, a queue panel (promote/edit/cancel for
+queued runs), dark/light toggle.
 Deep links work (`#/projects/<id>`, `#/runs/<id>`).
 
 Security notes: `serve` binds localhost by default and has **no auth** — exposing
@@ -145,6 +153,9 @@ dev-swarm history <run-id>            # timeline with phases, verdicts, models
 dev-swarm export <run-id> --format markdown --out postmortem.md
 dev-swarm stats --workspace myproj    # success rate, avg iters/duration, top failing steps
 dev-swarm prune --older-than 90d      # preview; add --yes to actually delete
+dev-swarm queue --db .dev_swarm.db     # runs waiting in the execution queue (or --server URL)
+dev-swarm config --dir /path/to/repo   # effective config for a workspace (--raw adds component files)
+dev-swarm memory --dir /path/to/repo   # list project memory (--forget ID / --clear-all to prune)
 ```
 
 Agent steps record their effective model (`heuristic` when no model is set),
@@ -188,6 +199,9 @@ worktree_default = true      # runs default to worktree mode
 commit_to_base = true        # integrate commits directly on the current branch (no task branch; worktrees forbidden)
 cleanup_on_failure = true    # stash leftovers after FAILED/CANCELLED in-place runs so the next run starts clean
 base_branch = "main"         # default starting branch (blank = current HEAD)
+auto_merge_below = "off"       # auto-merge when reviewer risk is below this: off|low|medium|high (never implicit main/master)
+coder_check = ["npx", "tsc", "--noEmit"]  # optional argv the coder may run via its run_check tool
+coder_write_tools = true       # optional: coder writes files incrementally via a native write_file tool
 ```
 
 `commit_to_base = true` is for single-branch/personal repos: the integrator
@@ -195,6 +209,13 @@ commits on whatever branch is current (no `agent/*` branch is created, no PR
 is opened, and pushing main/master stays refused — the commit lands
 locally). Submit with a clean tree: `commit_all` sweeps in everything
 uncommitted, including changes that were not made by the run.
+
+With `coder_check`, the coder gets a bounded `run_check` tool (the project argv above,
+output capped and redacted) to verify its tree mid-task. With `coder_write_tools = true`
+it also gets a native `write_file` tool (escape-safe, `.git` rejected, size-capped) and
+can write → check → fix within one call; changed files are then derived from git status.
+Off by default, edits land via atomic structured patches (all-or-nothing, with a
+whitespace-tolerant unique-match fallback when the anchor text drifts).
 
 Submit-time values win over `[project]` defaults; requesting a worktree on a
 project that forbids them is rejected before anything runs.
@@ -233,6 +254,21 @@ terminal runs for that workspace: date, task, outcome, failing step/error;
 ≤2k chars, redacted) and injects it into the planner prompt and the coder
 brief — never the reviewer. CLI runs can opt in with
 `dev-swarm run --db .dev_swarm.db` to reuse a service store read-only.
+
+### Long runs: shared context, compaction, queue resume
+
+- **Context pack**: after planning, the run builds one bounded pack (file tree plus
+  capped, redacted contents of the planner's `files_to_touch`) shared by the planner,
+  the coder brief and the reviewer prompt — each role does not re-explore the repo.
+- **History compaction**: per-agent histories are bounded (first + most recent 20 turns,
+  bulky older tool results truncated) and compacted before every model request, so long
+  tool loops stop resending stale output; prompt caching is enabled where the provider
+  supports it. Event streams show throttled `progress` events during long steps.
+- **Persistent queue**: submits queue per workspace (FIFO, no head-of-line blocking).
+  Queued runs survive a service restart — they are re-enqueued at startup from their
+  stored requests — while runs that were executing are marked `INTERRUPTED`. Queued
+  runs can be edited, promoted or cancelled (dashboard queue panel, `dev-swarm queue`,
+  or the MCP control server).
 
 [[steps]]
 name = "lint"
@@ -332,9 +368,13 @@ DEV_SWARM_API_KEY=your-key-here
 Resolution order for env files: `--env-file` (if passed to `run`/`serve`) >
 `<workspace>/.env` (auto-loaded per run, also by the service) > `./.env`.
 A missing base URL with a `custom:` model fails fast with a clear
-error instead of silently falling back. Technical note: custom endpoints run
-the text+JSON path (many gateways only accept `tool_choice: "auto"`, so no
-native tool calls — MCP servers are skipped with a warning).
+error instead of silently falling back. Technical note: custom endpoints use a
+degradation ladder — structured output + native tools → prompted output + tools →
+text + JSON parse — probed once per model and remembered for the process (per-agent
+`native_tools = "auto"|"on"|"off"` forces or skips it). Gateways known to reject forced
+tool choice (e.g. muse-ember) declare a model profile and skip the structured probe.
+Native read/write/check tools work through the ladder; external MCP servers are still
+skipped on custom endpoints (with a warning), since they need native tool calls.
 
 ## Project directory: `.devswarm/`
 
@@ -428,7 +468,9 @@ dev-swarm-mcp --db /tmp/swarm.db --allowed-root /home/you/projects
 ```
 
 Tools: `projects_list`, `project_runs`, `run_submit`, `run_status`,
-`run_events`, `run_retry`, `run_cancel`, `run_diff`, `stats_summary`.
+`run_events`, `run_retry`, `run_cancel`, `run_diff`, `stats_summary`,
+`queue_list`, `queue_update`, `queue_promote`, `memory_list`,
+`memory_delete`, `run_approve`.
 Resources: `devswarm://projects`, `devswarm://projects/{id}/runs`,
 `devswarm://runs/{id}`, `devswarm://runs/{id}/events`.
 
@@ -490,9 +532,11 @@ DEV_SWARM_EVAL_LIVE=1 pytest tests/test_eval_smoke.py  # needs model credentials
 - `dev_swarm/api.py` — `run_task()` core entry
 - `dev_swarm/executor.py` — background executor (thread pool, cancel, retry)
 - `dev_swarm/store.py` — SQLite run/event store
+- `dev_swarm/events.py` — typed event payloads
 - `dev_swarm/projects.py`, `dev_swarm/stats.py`, `dev_swarm/memory.py` — project discovery, statistics, run-memory digest
 - `dev_swarm/service.py` — HTTP API + SSE streams + dashboard backend
 - `dev_swarm/mcp_server.py` — dev-swarm exposed as an MCP control server
 - `dev_swarm/mcp.py`, `dev_swarm/llm.py` — external MCP toolsets; model construction (stock + custom endpoints)
+- `dev_swarm/capability.py` — per-call agent capability: native toolset, per-role tool filter, history compaction, event stream
 - `dev_swarm/dotenv.py`, `dev_swarm/observability.py` — per-run env scoping; spans, events, secret redaction
 - `dev_swarm/cli.py` — CLI
