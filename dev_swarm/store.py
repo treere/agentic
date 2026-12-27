@@ -285,6 +285,19 @@ class RunStore:
                 "INSERT INTO events(run_id, kind, payload, ts) VALUES(?,?,?,?)",
                 (run_id, kind, json.dumps(payload), _now()),
             )
+            if kind == "phase" and isinstance(payload, dict):
+                # Live phase projection: keep runs.phase/iterations current
+                # while executing (the row would otherwise stay at the
+                # create-time defaults until save_result at the end).
+                phase = str(payload.get("phase") or "")
+                iteration = payload.get("iteration")
+                if phase:
+                    conn.execute(
+                        "UPDATE runs SET phase = ?, "
+                        "iterations = COALESCE(?, iterations) "
+                        "WHERE run_id = ? AND outcome IN ('RUNNING', 'QUEUED')",
+                        (phase, int(iteration) if isinstance(iteration, int) else None, run_id),
+                    )
             # tail cap: keep most recent N per run.
             n = conn.execute("SELECT COUNT(*) FROM events WHERE run_id = ?", (run_id,)).fetchone()[0]
             if n > self.max_events:
