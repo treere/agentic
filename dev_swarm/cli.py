@@ -126,10 +126,6 @@ def build_parser() -> argparse.ArgumentParser:
     g = sub.add_parser("validate-config", help="Check a TOML pipeline config file without running anything.")
     g.add_argument("file")
 
-    om = sub.add_parser("merge-spec-deltas", help="Restore scenarios missing from OpenSpec MODIFIED delta requirements (deterministic, pre-validation step).")
-    om.add_argument("change_dir", help="OpenSpec change directory containing specs/ delta files.")
-    om.add_argument("--specs-dir", default=None, help="Current specs root (default: ../../specs relative to the change dir).")
-
     n = sub.add_parser("init", help="Scaffold a minimal .devswarm/ setup in a repository (default: current directory).")
     n.add_argument("--dir", default=".", help="Target git repository directory (default: current directory).")
     n.add_argument("--force", action="store_true", help="Overwrite an existing .devswarm/ or devswarm.toml.")
@@ -272,19 +268,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"valid: {len(cfg.agents)} agents, {len(cfg.steps)} steps, done_when={cfg.done_when.model_dump()}")
         for w in cfg.warnings:
             print(f"warning: {w}")
-        return 0
-    if args.cmd == "merge-spec-deltas":
-        from .openspec_merge import merge_change
-
-        try:
-            records = merge_change(args.change_dir, args.specs_dir)
-        except ValueError as exc:
-            print(f"invalid: {exc}", file=sys.stderr)
-            return 2
-        for record in records:
-            print(record)
-        if not records:
-            print("no missing scenarios to restore")
         return 0
     if args.cmd == "init":
         from .config import DEFAULT_SYSTEM_PROMPTS, PROJECT_FILENAME
