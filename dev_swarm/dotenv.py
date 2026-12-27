@@ -19,6 +19,11 @@ _SCOPED: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "dev_swarm_scoped_env", default=None
 )
 
+# Keys that entered os.environ only from the current directory's .env at
+# startup (service mode). A workspace .env may override these in a run
+# snapshot; keys from the real environment or an explicit --env-file may not.
+_STARTUP_FILE_KEYS: set[str] = set()
+
 
 def parse_env_file(path: str | Path) -> dict[str, str]:
     """Parse KEY=VALUE lines (comments/quotes/export tolerated). Never raises on bad lines."""
@@ -66,10 +71,14 @@ def ensure_env(explicit: str | None = None, workspace: str | None = None) -> lis
     Real environment variables always win (never overridden). Returns loaded paths.
     """
     loaded = []
+    cwd_cand = str(Path.cwd() / ".env")
     for cand in _candidates(explicit, workspace):
+        before = set(os.environ)
         try:
             if load_dotenv_file(cand):
                 loaded.append(cand)
+                if cand == cwd_cand:
+                    _STARTUP_FILE_KEYS.update(set(os.environ) - before)
         except OSError:
             continue
     return loaded
@@ -86,7 +95,8 @@ def snapshot_env(explicit: str | None = None, workspace: str | None = None) -> d
             merged.update(parse_env_file(cand))
         except OSError:
             continue
-    return {k: v for k, v in merged.items() if k not in os.environ}
+    return {k: v for k, v in merged.items()
+            if k not in os.environ or k in _STARTUP_FILE_KEYS}
 
 
 @contextmanager
@@ -97,6 +107,11 @@ def scoped_env(mapping: dict[str, str] | None) -> Iterator[None]:
         yield
     finally:
         _SCOPED.reset(token)
+
+
+def scoped_snapshot() -> dict[str, str]:
+    """Copy of the currently scoped run env ({} outside a scoped block)."""
+    return dict(_SCOPED.get() or {})
 
 
 def env_get(name: str, default: str | None = None) -> str | None:

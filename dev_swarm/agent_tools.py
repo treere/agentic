@@ -1,9 +1,11 @@
-"""Native read-only tools for planner/coder agents (pydantic-ai FunctionToolset).
+"""Native tools for planner/coder/reviewer agents (pydantic-ai FunctionToolset).
 
 Attached when a model is configured and the agent's tools include `read`.
-Writes are deliberately NOT tools: coder writes stay structured output
-(`files`/`edits`) applied atomically by the harness, preserving the
-minimal-diff and validate-before-write guarantees. Deps = the Workspace.
+By default coder writes stay structured output (`files`/`edits`) applied
+atomically by the harness, preserving the minimal-diff and
+validate-before-write guarantees. Only with `[project] coder_write_tools`
+does the built-in coder also get the native `write_file` tool (bounded,
+confined like harness writes). Deps = the Workspace.
 """
 
 from __future__ import annotations

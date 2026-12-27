@@ -228,3 +228,28 @@ def test_projects_summary_includes_base_branch(tmp_path: Path):
     client = TestClient(create_app(tmp_path / "w2.db", allowed_roots=[str(root)]))
     projects = {p["name"]: p for p in client.get("/projects").json()}
     assert projects["withbase"]["base_branch"] == "release"
+
+
+def test_failed_worktree_create_attempts_cleanup(tmp_path: Path, monkeypatch):
+    import subprocess as _sp
+
+    from dev_swarm import orchestrator as orch_mod
+    from dev_swarm.models import RunResult
+    from dev_swarm.workspace import Workspace
+
+    d = tmp_path / "r"
+    d.mkdir()
+    _sp.run(["git", "init", "-qb", "main"], cwd=d, check=True, capture_output=True)
+    removed: list[str] = []
+
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(orch_mod.tools_git, "worktree_add", boom)
+    monkeypatch.setattr(orch_mod.tools_git, "worktree_remove",
+                        lambda ws, path: removed.append(path))
+    result = RunResult(task="t", workspace_dir=str(d), run_id="testrun123")
+    _exec_ws, wt_path, early = orch_mod._prepare_execution(
+        Workspace(str(d)), "t", result, True, "")
+    assert early is not None and early.outcome == "FAILED"
+    assert removed == [wt_path]

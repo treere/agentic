@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -150,3 +151,65 @@ def test_progress_events_throttled():
     assert progress[0]["tool_calls"] == 10
     assert "elapsed_ms" in progress[0]
     assert os.getpid() > 0  # silence unused-import style checkers
+
+
+def _blocking_roles():
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[int] = []
+
+    def code(ctx, plan, fb):
+        calls.append(1)
+        if len(calls) == 1:
+            started.set()
+            release.wait(timeout=30)
+        return CodeChange(summary="c", changed_files=[])
+
+    roles = Roles(plan=lambda ctx: Plan(summary="p"), code=code)
+    return roles, started, release, calls
+
+
+def test_graceful_shutdown_leaves_queued_for_restart_resume(tmp_path: Path):
+    repo = _repo(tmp_path, name="graceful")
+    store = RunStore(tmp_path / "graceful.db")
+    roles, started, release, _calls = _blocking_roles()
+    ex = Executor(store, pool_size=1)
+    ex2 = None
+    try:
+        first = ex.submit("first", str(repo), roles=roles,
+                          request={"task": "first", "workspace_dir": str(repo)})
+        assert started.wait(timeout=10)
+        second = ex.submit("second", str(repo), roles=roles,
+                           request={"task": "second", "workspace_dir": str(repo)})
+        ex.shutdown()
+        assert store.get_run(second)["outcome"] == "QUEUED"  # not interrupted: resumes later
+        release.set()
+        ex2 = Executor(store, pool_size=1)
+        assert _wait_outcome(store, second)["outcome"] == "DONE"
+    finally:
+        release.set()
+        if ex2 is not None:
+            ex2.shutdown()
+
+
+def test_daily_budget_rechecked_when_queued_run_starts(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("DEV_SWARM_DAILY_TOKEN_BUDGET", "100")
+    repo = _repo(tmp_path, name="budget")
+    store = RunStore(tmp_path / "budget.db")
+    roles, started, release, calls = _blocking_roles()
+    ex = Executor(store, pool_size=1)
+    try:
+        first = ex.submit("first", str(repo), roles=roles,
+                          request={"task": "first", "workspace_dir": str(repo)})
+        assert started.wait(timeout=10)
+        second = ex.submit("second", str(repo), roles=roles,
+                           request={"task": "second", "workspace_dir": str(repo)})
+        # budget blown by the first run while the second waits in the queue
+        store.append_event(first, "step", {"step": "implement", "tokens_in": 200, "tokens_out": 0})
+        release.set()
+        row = _wait_outcome(store, second)
+        assert row["outcome"] == "FAILED" and "daily token budget" in row["error"]
+        assert len(calls) == 1  # coder never ran for the second run
+    finally:
+        release.set()
+        ex.shutdown()

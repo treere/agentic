@@ -257,3 +257,18 @@ def test_cli_queue_lists_db(tmp_path: Path, capsys: pytest.CaptureFixture):
     assert cli_main(["queue", "--db", str(db)]) == 0
     out = capsys.readouterr().out
     assert "qrun123456" in out and "#1" in out
+
+
+def test_queue_endpoint_requires_token(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from dev_swarm.service import create_app
+
+    app = create_app(tmp_path / "auth.db", pool_size=1, auth_token="s3cret")
+    client = TestClient(app, raise_server_exceptions=False)
+    try:
+        assert client.get("/queue").status_code == 401
+        ok = client.get("/queue", headers={"x-devswarm-token": "s3cret"})
+        assert ok.status_code == 200 and ok.json()["queue"] == []
+    finally:
+        app.state.executor.shutdown()

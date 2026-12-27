@@ -117,7 +117,7 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         @app.middleware("http")
         async def _require_token(request: Request, call_next):
             path = request.url.path
-            if path.startswith("/runs") or path.startswith("/projects"):
+            if path.startswith("/runs") or path.startswith("/projects") or path == "/queue":
                 supplied = (request.headers.get("x-devswarm-token")
                             or request.query_params.get("token") or "")
                 if not hmac.compare_digest(supplied, token):

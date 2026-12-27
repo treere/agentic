@@ -10,6 +10,7 @@ import time
 
 from pydantic import BaseModel
 
+from .dotenv import scoped_snapshot
 from .observability import span
 from .workspace import Workspace
 
@@ -36,6 +37,7 @@ def run_command(
                 argv, cwd=str(ws.root),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 start_new_session=True,
+                env={**os.environ, **scoped_snapshot()},
             )
         except OSError as exc:
             return CommandResult(exit_code=127, stdout="", stderr=str(exc)[:2000])

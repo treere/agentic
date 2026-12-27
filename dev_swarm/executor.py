@@ -460,7 +460,16 @@ class Executor:
             self.store.update_run(params["run_id"], {"outcome": "RUNNING", "phase": "plan",
                                   "started_at": datetime.now(timezone.utc).isoformat()})
             try:
-                self._run(params)
+                if self._daily_token_budget > 0 and \
+                        self.store.tokens_today(params["workspace"]) >= self._daily_token_budget:
+                    msg = (f"daily token budget exceeded for {params['workspace']} "
+                           f"({self._daily_token_budget} tokens/day)")
+                    self.store.append_event(params["run_id"], "failed", {"error": msg})
+                    self.store.update_run(params["run_id"], {
+                        "outcome": "FAILED", "phase": "failed", "error": msg,
+                        "finished_at": datetime.now(timezone.utc).isoformat()})
+                else:
+                    self._run(params)
             finally:
                 with self._cond:
                     self._running_keys.pop(params["lock_key"], None)
@@ -524,6 +533,7 @@ class Executor:
             self.store.update_run(run_id, {"outcome": "INTERRUPTED", "phase": "failed",
                                            "error": "service shutdown before completion"})
         for run_id in pending_ids:
-            self.store.append_event(run_id, "interrupted", {"note": "queued at shutdown"})
-            self.store.update_run(run_id, {"outcome": "INTERRUPTED", "phase": "failed",
-                                           "error": "service shutdown before start"})
+            # Pending rows stay QUEUED in the DB on purpose: the next
+            # process re-enqueues them at startup (_resume_queued).
+            self.store.append_event(run_id, "note",
+                                    {"note": "queued at shutdown; resumes on restart"})

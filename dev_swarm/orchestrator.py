@@ -496,6 +496,10 @@ def _prepare_execution(ws: Workspace, task: str, result: RunResult,
             exec_ws = Workspace(wt_path)
         except Exception as exc:
             result.outcome = "FAILED"
+            try:
+                tools_git.worktree_remove(ws, wt_path)
+            except Exception:
+                pass
             result.error = f"cannot create worktree: {exc}"
             _stamp(result)
             return None, wt_path, result

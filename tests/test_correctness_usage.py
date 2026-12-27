@@ -174,3 +174,33 @@ def test_stats_token_math(tmp_path: Path, capsys):
     assert "m1=140" in out and "m2=15" in out
     assert "/w/one" in out
     assert "avg duration: 3600s" in out  # real finished_at math on fixture
+
+
+def test_startup_cwd_env_does_not_outrank_workspace_env(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("SHARED=home\n")
+    monkeypatch.delenv("SHARED", raising=False)
+    try:
+        dotenv_mod.ensure_env(None, None)  # service-startup style load of cwd .env
+        assert dotenv_mod.os.environ["SHARED"] == "home"
+        ws = tmp_path / "proj"
+        ws.mkdir()
+        (ws / ".env").write_text("SHARED=proj\n")
+        snap = dotenv_mod.snapshot_env(None, str(ws))
+        assert snap["SHARED"] == "proj"  # workspace wins over the startup-loaded cwd value
+        with dotenv_mod.scoped_env(snap):
+            assert dotenv_mod.env_get("SHARED") == "proj"
+    finally:
+        dotenv_mod._STARTUP_FILE_KEYS.discard("SHARED")  # noqa: SLF001
+
+
+def test_command_step_inherits_scoped_env(tmp_path: Path):
+    import sys
+
+    from dev_swarm.tools_cmd import run_command
+    from dev_swarm.workspace import Workspace
+
+    with dotenv_mod.scoped_env({"ONLY_SCOPED": "scoped-val"}):
+        res = run_command(Workspace(str(tmp_path)),
+                          [sys.executable, "-c", "import os; print(os.environ.get('ONLY_SCOPED', 'MISSING'))"])
+    assert res.exit_code == 0 and "scoped-val" in res.stdout
