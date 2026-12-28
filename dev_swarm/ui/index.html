@@ -28,6 +28,9 @@
     <label id="pipelineTextWrap" hidden>Pipeline (optional) <input id="fPipelineText" size="20" placeholder="e.g. bugfix — blank = default"></label>
     <p id="projectChip" hidden><span class="pill ok" id="projectChipName"></span> <span class="mono muted" id="projectChipPath"></span></p>
     <label>Max iterations <input id="fIters" type="number" value="3" min="0" max="10"></label>
+    <label>Task kind <select id="fTaskKind"><option value="auto">auto</option><option value="bugfix">bugfix</option><option value="feature">feature</option><option value="refactor">refactor</option><option value="docs">docs</option><option value="chore">chore</option></select></label>
+    <label>Model (optional) <input id="fModel" size="30" placeholder="blank = pipeline default"></label>
+    <label class="row"><input id="fSkipApprovals" type="checkbox"> skip approval gates</label>
     <label class="row"><input id="fPush" type="checkbox"> push task branch</label>
     <label class="row"><input id="fOpenPr" type="checkbox"> open PR after run (needs push)</label>
     <label class="row"><input id="fWorktree" type="checkbox"> run in isolated worktree (parallel-safe)</label>

@@ -264,6 +264,31 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         row["open_pr"] = bool(_req.get("open_pr"))
         row["worktree"] = bool(_req.get("worktree"))
         row["project_id"] = _project_id(row["workspace_dir"]) if row.get("workspace_dir") else None
+        row["task_kind"] = _req.get("task_kind", "auto")
+        row["model"] = _req.get("model")
+        row["skip_approvals"] = bool(_req.get("skip_approvals"))
+        # Kind/risk fallbacks for pipelines without planner/reviewer: the
+        # classified / risk_assessed events are the source of truth there.
+        _cls = _risk = None
+        for _e in store.all_events(run_id):
+            if _e["kind"] == "classified":
+                _cls = _e
+            elif _e["kind"] == "risk_assessed":
+                _risk = _e
+
+        def _payload(ev):
+            if ev is None:
+                return {}
+            try:
+                parsed = json.loads(ev["payload"] or "{}")
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                return {}
+
+        row["classified_kind"] = _payload(_cls).get("task_kind")
+        _rp = _payload(_risk)
+        row["assessed_risk"] = _rp.get("risk")
+        row["assessed_risk_reason"] = _rp.get("reason", "")
         return _present_run(row)
 
     @app.post("/runs/{run_id}/approve")
@@ -421,14 +446,26 @@ async def _runs_feed(store: RunStore, poll_interval: float = 1.0, heartbeat_ever
 
 
 async def _event_stream(store: RunStore, run_id: str, poll_interval: float = 0.4):
-    """Replay stored events, then tail until the run leaves RUNNING."""
+    """Replay stored events, then tail until the run leaves RUNNING.
+
+    Wire format: unnamed SSE events whose JSON payload carries "kind"
+    (injected last, so payload keys cannot spoof it), terminated by a
+    {"kind": "done"} data payload. Consumers need no kind registry.
+    """
     last_id = 0
     while True:
         for ev in store.get_events(run_id, after_id=last_id):
             last_id = ev["id"]
-            yield f"id: {ev['id']}\nevent: {ev['kind']}\ndata: {ev['payload']}\n\n"
+            try:
+                payload = json.loads(ev["payload"] or "{}")
+            except Exception:
+                payload = {"raw": ev["payload"]}
+            if not isinstance(payload, dict):
+                payload = {"value": payload}
+            payload["kind"] = ev["kind"]
+            yield f"id: {ev['id']}\ndata: {json.dumps(payload)}\n\n"
         row = store.get_run(run_id)
         if row and row["outcome"] not in ("RUNNING", "QUEUED"):
-            yield "event: done\ndata: {}\n\n"
+            yield 'data: {"kind": "done"}\n\n'
             return
         await asyncio.sleep(poll_interval)

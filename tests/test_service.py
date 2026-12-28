@@ -110,8 +110,9 @@ def test_sse_replays_and_closes(git_repo: Path, tmp_path: Path):
     with client.stream("GET", f"/runs/{run_id}/events") as resp:
         assert resp.status_code == 200
         body = resp.read().decode()
-    assert "event: phase" in body
-    assert "event: done" in body
+    assert '"kind": "phase"' in body  # kind travels inside the data payload
+    assert '"kind": "done"' in body
+    assert "event: phase" not in body  # unnamed events, no client kind registry
 
 
 def test_store_tail_cap(tmp_path: Path):
@@ -171,3 +172,15 @@ def test_cli_submit_and_watch_e2e(git_repo: Path, tmp_path: Path):
     finally:
         server.should_exit = True
         t.join(timeout=15)
+
+
+def test_run_detail_kind_fallback_and_stored_options(git_repo: Path, tmp_path: Path):
+    client = make_client(tmp_path, "true")
+    run_id = client.post("/runs", json={"task": "fallback check", "workspace_dir": str(git_repo),
+                                        "task_kind": "chore"}).json()["run_id"]
+    wait_outcome(client, run_id)
+    rec = client.get(f"/runs/{run_id}").json()
+    assert rec["task_kind"] == "chore"  # stored submit option, exposed for edit prefill
+    assert rec["classified_kind"]  # from the classified event (heuristic/override)
+    assert rec["model"] is None and rec["skip_approvals"] is False
+    assert "assessed_risk" in rec  # present (may be None without a reviewer)

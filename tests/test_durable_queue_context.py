@@ -260,3 +260,17 @@ def test_current_step_projection_and_step_started_events(tmp_path: Path):
     assert [p["step"] for p in started] == ["plan", "implement"]
     assert started[0]["step_kind"] == "agent:planner" and started[0]["model"] == "heuristic"
     assert all(p["started_at"] for p in started)
+
+
+def test_summary_includes_current_step(tmp_path: Path):
+    from dev_swarm.projects import present_summary
+
+    repo = _repo(tmp_path, name="sumcur")
+    store = RunStore(tmp_path / "sumcur.db")
+    store.create_run("run-sum", "t", str(repo), outcome="RUNNING")
+    store.append_event("run-sum", "step_started",
+                       {"step": "implement", "started_at": "2026-01-01T00:00:00+00:00"})
+    rows = store.list_runs_filtered(limit=10, light=True)
+    summary = present_summary(rows[0])
+    assert summary["current_step"] == "implement"
+    assert summary["current_step_started_at"].startswith("2026-01-01")

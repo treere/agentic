@@ -66,6 +66,8 @@ def present_summary(row: dict[str, Any]) -> dict[str, Any]:
         "outcome": row["outcome"], "phase": row["phase"], "iterations": row["iterations"],
         "error": row["error"], "created_at": row["created_at"], "finished_at": row["finished_at"],
         "started_at": row.get("started_at"),
+        "current_step": row.get("current_step") or "",
+        "current_step_started_at": row.get("current_step_started_at"),
     }
 
 

@@ -111,7 +111,7 @@ async function showRuns() {
   view.innerHTML = `    <div class="card" id="queueCard" hidden><h2>Queue</h2><div id="queueBody"></div></div>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Search task or id…" value="${esc(state.q)}">
-      ${["ALL", "RUNNING", "DONE", "FAILED", "CANCELLED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}
+      ${["ALL", "RUNNING", "QUEUED", "DONE", "FAILED", "CANCELLED", "INTERRUPTED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}
     </div><div id="runsBody"><p class="muted">Loading…</p></div>`;
   $("#q").oninput = (e) => { state.q = e.target.value; paintRuns(); };
   view.querySelectorAll(".chip").forEach((c) => (c.onclick = () => { state.status = c.dataset.st; showRuns(); }));
@@ -194,7 +194,7 @@ function paintRuns() {
       <td class="mono">${r.run_id} <button class="copy" data-copy="${r.run_id}" title="copy run id">⧉</button></td>
       <td>${esc(r.task.slice(0, 70))}</td>
       <td><span class="pill ${r.outcome}">${r.outcome}${r.outcome === "QUEUED" && r.queue_position ? " #" + r.queue_position : ""}</span></td>
-      <td class="mono">${esc(r.phase)}</td><td>${r.iterations}</td>
+      <td class="mono" title="${esc(r.phase || "")}">${esc(r.current_step || r.phase)}</td><td>${r.iterations}</td>
       <td class="muted" title="${esc(r.created_at || "")}">${timeago(r.created_at)}</td>
       <td class="muted">${duration(r.started_at || r.created_at, r.finished_at)}</td></tr>`).join("") + `</tbody></table>`;
   body.querySelectorAll("tr[data-run]").forEach((tr) => (tr.onclick = (e) => {
@@ -308,7 +308,7 @@ async function showProject(id) {
         <div class="card" id="queueCard" hidden><h2>Queue</h2><div id="queueBody"></div></div>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Search task or id…" value="${esc(state.q)}">
-      ${["ALL", "RUNNING", "DONE", "FAILED", "CANCELLED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}
+      ${["ALL", "RUNNING", "QUEUED", "DONE", "FAILED", "CANCELLED", "INTERRUPTED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}
     </div><div id="runsBody"><p class="muted">Loading…</p></div>`;
   loadMemory(id);
   loadConfig(id);
@@ -332,19 +332,35 @@ async function showProject(id) {
 }
 
 /* ---------- run detail ---------- */
-const CANON = ["plan", "implement", "test", "review", "integrate"];
-function stepper(history, outcome) {
+function stepperFor(runId, currentStep, outcome, history) {
+  const evs = state.events[runId] || [];
+  const order = [], lastState = {};
+  const note = (name, st) => { if (!name) return; if (!(name in lastState)) order.push(name); lastState[name] = st; };
+  for (const e of evs) {
+    const d = typeof e.data === "object" ? e.data : {};
+    if (e.kind === "step_started") note(d.step, "current");
+    else if (e.kind === "step") note(d.step, d.ok === false ? "failed" : "done");
+    else if (e.kind === "step_skipped") note(d.step, "skipped");
+  }
   const terminal = ["DONE", "FAILED", "CANCELLED", "INTERRUPTED"].includes(outcome);
-  const last = history[history.length - 1];
-  const extra = history.filter((p) => !CANON.includes(p) && p !== "done" && p !== "failed" && p !== "cancelled");
-  const phases = [...CANON, ...extra.filter((p, i) => extra.indexOf(p) === i)];
-  return `<div class="stepper">` + phases.map((p) => {
-    let cls = "";
-    if (history.includes(p) && !(terminal && p === last && outcome !== "DONE")) cls = "done";
-    if (!terminal && p === last) cls = "current";
-    if (terminal && p === last && outcome !== "DONE") cls = "failed";
-    return `<div class="step ${cls}">${esc(p)}</div>`;
-  }).join("") + `</div>`;
+  if (currentStep) note(currentStep, "current");
+  else if (terminal && outcome !== "DONE") order.forEach((n) => { if (lastState[n] === "current") lastState[n] = "failed"; });
+  else if (terminal) order.forEach((n) => { if (lastState[n] === "current") lastState[n] = "done"; });
+  if (!order.length) {  // legacy fallback: macro phases from phase_history
+    const CANONL = ["plan", "implement", "test", "review", "integrate"];
+    const hist = history || [];
+    const last = hist[hist.length - 1];
+    const extra = hist.filter((pp) => !CANONL.includes(pp) && pp !== "done" && pp !== "failed" && pp !== "cancelled");
+    const phases = [...CANONL, ...extra.filter((pp, i) => extra.indexOf(pp) === i)];
+    return `<div class="stepper">` + phases.map((pp) => {
+      let cls = "";
+      if (hist.includes(pp) && !(terminal && pp === last && outcome !== "DONE")) cls = "done";
+      if (!terminal && pp === last) cls = "current";
+      if (terminal && pp === last && outcome !== "DONE") cls = "failed";
+      return `<div class="step ${cls}">${esc(pp)}</div>`;
+    }).join("") + `</div>`;
+  }
+  return `<div class="stepper">` + order.map((n) => `<div class="step ${lastState[n]}">${esc(n)}</div>`).join("") + `</div>`;
 }
 
 async function showRun(runId, follow) {
@@ -369,13 +385,13 @@ async function showRun(runId, follow) {
         <dt>task</dt><dd>${esc(r.task)}</dd>
         <dt>workspace</dt>${wsCell}
         <dt>pipeline</dt><dd class="mono">${esc(r.pipeline_source || "default")}</dd>
-        <dt>kind</dt><dd class="mono">${esc(r.plan?.kind || "—")}</dd>
-        <dt>risk</dt><dd class="mono" title="${esc(r.review?.risk_reason || "")}">${esc(r.review?.risk || "—")}</dd>
+        <dt>kind</dt><dd class="mono">${esc(r.plan?.kind || r.classified_kind || "—")}</dd>
+        <dt>risk</dt><dd class="mono" title="${esc(r.review?.risk_reason || r.assessed_risk_reason || "")}">${esc(r.review?.risk || r.assessed_risk || "—")}</dd>
         <dt>age / took</dt><dd>${timeago(r.created_at)} / ${duration(r.started_at || r.created_at, r.finished_at)} (${r.iterations} iters)${r.started_at && r.started_at !== r.created_at ? ` · queued ${duration(r.created_at, r.started_at)}` : ""}</dd>
         ${r.integration?.branch ? `<dt>branch</dt><dd class="mono">${esc(r.integration.branch)} @ ${esc((r.integration.commit || "").slice(0, 12))} pushed=${r.integration.pushed}${r.integration.pr_url ? ` · <a href="${esc(r.integration.pr_url)}" target="_blank" rel="noopener">PR</a>` : ""} <button class="copy" id="copyBranch">⧉</button></dd>` : ""}
         ${r.error ? `<dt>error</dt><dd class="error">${esc(r.error.slice(0, 400))}</dd>` : ""}
       </dl>
-      ${stepper(r.phase_history || [], r.outcome)}
+      ${stepperFor(runId, r.current_step, r.outcome, r.phase_history || [])}
       ${r.outcome === "QUEUED" ? `<div class="card"><b>Queued</b> — position ${r.queue_position ?? "?"} for this workspace <button id="cancelQueuedBtn" class="danger">Cancel</button></div>` : ""}
       ${r.awaiting_approval ? `<div class="card"><b>Approval required</b> before step <span class="mono">${esc(r.awaiting_approval)}</span>
         <button id="approveBtn">Approve</button> <button id="rejectBtn" class="danger">Reject</button></div>` : ""}
@@ -447,13 +463,10 @@ function renderTab(r) {
   if (state.tab === "overview") {
     const t = r.test_report, v = r.review;
     const curStep = r.current_step ? `<div class="card"><h2>Current step</h2><p><span class="pill RUNNING">running</span> <span class="mono">${esc(r.current_step)}</span>${r.current_step_started_at ? ` · since <span data-since="${esc(r.current_step_started_at)}">${esc(timeago(r.current_step_started_at))}</span>` : ""}</p></div>` : "";
-    box.innerHTML = `${curStep}<div class="card"><h2>Steps</h2><div id="stepsBox"></div></div>
-      <div class="card"><h2>Plan</h2><p>${esc((r.plan && r.plan.summary) || "—")}</p>
-      ${(r.plan?.steps || []).map((s) => `<div>• ${esc(s)}</div>`).join("")}</div>
-      <div class="card"><h2>Test ${t ? `<span class="pill ${t.passed ? "DONE" : "FAILED"}">${t.passed ? "passed" : "failed"}</span>` : ""}</h2>
-        <p class="mono muted">${esc((t && (t.command || t.error)) || "—")}</p>${t?.output_tail ? `<pre class="log">${esc(t.output_tail.slice(-2000))}</pre>` : ""}</div>
-      <div class="card"><h2>Review ${v ? `<span class="pill ${v.approved ? "DONE" : "FAILED"}">${v.approved ? "approved" : "rejected"}</span>` : ""}</h2>
-        <p>${esc((v && (v.comments || (v.requested_changes || []).join("; "))) || "—")}</p></div>
+    const planCard = (r.plan && (r.plan.summary || (r.plan.steps || []).length)) ? `<div class="card"><h2>Plan</h2><p>${esc(r.plan.summary || "—")}</p>${(r.plan.steps || []).map((s) => `<div>• ${esc(s)}</div>`).join("")}</div>` : "";
+    const testCard = t ? `<div class="card"><h2>Test <span class="pill ${t.passed ? "DONE" : "FAILED"}">${t.passed ? "passed" : "failed"}</span></h2><p class="mono muted">${esc(t.command || t.error || "—")}</p>${t.output_tail ? `<pre class="log">${esc(t.output_tail.slice(-2000))}</pre>` : ""}</div>` : "";
+    const reviewCard = v ? `<div class="card"><h2>Review <span class="pill ${v.approved ? "DONE" : "FAILED"}">${v.approved ? "approved" : "rejected"}</span></h2><p>${esc(v.comments || (v.requested_changes || []).join("; ") || "—")}</p></div>` : "";
+    box.innerHTML = `${curStep}<div class="card"><h2>Steps</h2><div id="stepsBox"></div></div>${planCard}${testCard}${reviewCard}
       ${(r.warnings || []).length ? `<div class="card"><h2>Warnings</h2>${r.warnings.map((w) => `<p>⚠ ${esc(w)}</p>`).join("")}</div>` : ""}`;
     paintSteps(runId);
   } else if (state.tab === "events") {
@@ -490,6 +503,8 @@ function paintSteps(runId) {
   const box = $("#stepsBox");
   if (!box) return;
   const evs = state.events[runId] || [];
+  const argvBy = {};
+  for (const e of evs) { const d2 = typeof e.data === "object" ? e.data : {}; if (e.kind === "step_started" && d2.argv) argvBy[d2.step] = d2.argv.join(" "); }
   const pills = [];
   for (const e of evs) {
     const d = typeof e.data === "object" ? e.data : {};
@@ -497,7 +512,8 @@ function paintSteps(runId) {
       const ok = d.ok === false ? "bad" : "ok";
       const model = (d.step_kind || "").startsWith("agent") ? (d.model || "unknown") : "";
       const meta = [d.step_kind || d.step || "", model, d.duration_ms != null ? `${d.duration_ms}ms` : "", d.tokens_in != null ? `${d.tokens_in}/${d.tokens_out} tok` : ""].filter(Boolean).join(" · ");
-      pills.push(`<span class="pill ${ok}" title="${esc(d.step || "")}">${esc(meta)}</span>`);
+      const argvTxt = d.step_kind === "command" && argvBy[d.step] ? " · " + argvBy[d.step].slice(0, 60) : "";
+      pills.push(`<span class="pill ${ok}" title="${esc(d.step || "")}">${esc(meta + argvTxt)}</span>`);
     } else if (e.kind === "step_skipped") {
       pills.push(`<span class="pill warn" title="${esc(d.step || "")}">${esc(d.step || "")} skipped</span>`);
     }
@@ -534,8 +550,10 @@ async function downloadExport(runId) {
           if (line.startsWith("event: ")) evKind = line.slice(7).trim();
           else if (line.startsWith("data: ")) data += line.slice(6);
         }
-        if (evKind === "done") break;
-        if (evKind) { try { data = JSON.parse(data); } catch { /* raw */ } cur = { kind: evKind, data }; evs.push(cur); }
+        try { data = JSON.parse(data); } catch { /* raw */ }
+        const kind = (data && typeof data === "object" && data.kind) || evKind || "message";
+        if (kind === "done") break;
+        cur = { kind, data }; evs.push(cur);
       }
       if (done) break;
     }
@@ -583,11 +601,12 @@ async function loadEventsOnce(runId) {
           else if (line.startsWith("data: ")) data += line.slice(6);
           else if (line.startsWith("id: ")) { const n = Number(line.slice(4).trim()); if (!Number.isNaN(n)) evId = n; }
         }
-        if (!evKind || evKind === "done") continue;
-        if (evId != null && seenIds.has(evId)) continue;
         try { data = JSON.parse(data); } catch { /* raw */ }
+        const kind = (data && typeof data === "object" && data.kind) || evKind || "message";
+        if (kind === "done") continue;
+        if (evId != null && seenIds.has(evId)) continue;
         if (evId != null) seenIds.add(evId);
-        state.events[runId].push({ kind: evKind, data, id: evId });
+        state.events[runId].push({ kind, data, id: evId });
       }
       if (done) break;
     }
@@ -614,15 +633,25 @@ function followRun(runId, live) {
     const es = new EventSource(withToken(`/runs/${runId}/events`));
     state.source = es;
     const push = (kind, data, lastEventId) => {
-      try { data = JSON.parse(data); } catch { /* keep raw */ }
+      if (typeof data === "string") { try { data = JSON.parse(data); } catch { /* keep raw */ } }
       const n = Number(lastEventId);
       state.events[runId].push({ kind, data, id: lastEventId && !Number.isNaN(n) ? n : null });
       if (state.runId !== runId) return;
       if (state.tab === "events") paintEvents(runId);
       if (state.tab === "overview") paintSteps(runId);
     };
-    KINDS.forEach((k) => es.addEventListener(k, (e) => push(k, e.data, e.lastEventId)));
-    es.addEventListener("done", () => { stopFollow(); if (state.runId === runId) showRun(runId, false); });
+    const seenIds = new Set((state.events[runId] || []).map((e) => e.id).filter((x) => x != null));
+    es.onmessage = (e) => {
+      let data = e.data;
+      try { data = JSON.parse(data); } catch { /* keep raw */ }
+      const kind = (data && typeof data === "object" && data.kind) || "message";
+      if (kind === "done") { stopFollow(); if (state.runId === runId) showRun(runId, false); return; }
+      const n = Number(e.lastEventId);
+      const eid = e.lastEventId && !Number.isNaN(n) ? n : null;
+      if (eid != null && seenIds.has(eid)) return;
+      if (eid != null) seenIds.add(eid);
+      push(kind, data, e.lastEventId);
+    };
     es.onerror = () => { if (es.readyState === 2) showRun(runId, false); };
   } catch {
     state.poller = setInterval(() => { if (!document.hidden && state.runId === runId) showRun(runId, false); }, 5000);
@@ -666,6 +695,9 @@ function openSubmit(project, editRun = null) {
   if (editRun) {
     $("#fTask").value = editRun.task || "";
     if ($("#fIters")) $("#fIters").value = editRun.max_iterations ?? 3;
+    if ($("#fTaskKind")) $("#fTaskKind").value = editRun.task_kind || "auto";
+    if ($("#fModel")) $("#fModel").value = editRun.model || "";
+    if ($("#fSkipApprovals")) $("#fSkipApprovals").checked = !!editRun.skip_approvals;
     if ($("#fPush")) $("#fPush").checked = !!editRun.allow_push;
     if ($("#fOpenPr")) $("#fOpenPr").checked = !!editRun.open_pr;
     if (project) { const sel = $("#fPipeline"); if (sel) sel.value = editRun.pipeline_name || ""; }
@@ -707,6 +739,9 @@ $("#submitForm").onsubmit = async (e) => {
     workspace_dir: state.submitProject ? state.submitProject.path : $("#fDir").value,
     base_branch: ($("#fBaseBranch")?.value || "").trim(),
     max_iterations: parseInt($("#fIters").value || "3", 10),
+    task_kind: $("#fTaskKind")?.value || "auto",
+    model: ($("#fModel")?.value || "").trim() || null,
+    skip_approvals: !!$("#fSkipApprovals")?.checked,
     allow_push: $("#fPush").checked,
     open_pr: $("#fOpenPr").checked,
     worktree: $("#fWorktree").checked,
