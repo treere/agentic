@@ -59,12 +59,18 @@ function timeago(iso) {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
+function fmtMs(ms) {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60), sec = s % 60;
+  if (m < 60) return `${m}m ${sec}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m ${sec}s`;
+}
 function duration(a, b) {
   if (!a) return "—";
-  const s = Math.max(0, ((b ? new Date(b) : new Date()) - new Date(a)) / 1000);
-  if (s < 60) return `${Math.floor(s)}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ${Math.floor(s % 60)}s`;
-  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  const ms = Math.max(0, (b ? new Date(b) : new Date()) - new Date(a));
+  return fmtMs(ms);
 }
 
 function copyText(text, btn) {
@@ -511,7 +517,7 @@ function paintSteps(runId) {
     if (e.kind === "step") {
       const ok = d.ok === false ? "bad" : "ok";
       const model = (d.step_kind || "").startsWith("agent") ? (d.model || "unknown") : "";
-      const meta = [d.step_kind || d.step || "", model, d.duration_ms != null ? `${d.duration_ms}ms` : "", d.tokens_in != null ? `${d.tokens_in}/${d.tokens_out} tok` : ""].filter(Boolean).join(" · ");
+      const meta = [d.step || d.step_kind || "", d.step ? d.step_kind : "", model, d.duration_ms != null ? fmtMs(d.duration_ms) : "", d.tokens_in != null ? `${d.tokens_in}/${d.tokens_out} tok` : ""].filter(Boolean).join(" · ");
       const argvTxt = d.step_kind === "command" && argvBy[d.step] ? " · " + argvBy[d.step].slice(0, 60) : "";
       pills.push(`<span class="pill ${ok}" title="${esc(d.step || "")}">${esc(meta + argvTxt)}</span>`);
     } else if (e.kind === "step_skipped") {
@@ -523,7 +529,7 @@ function paintSteps(runId) {
   if (active) {
     const d = typeof active.data === "object" ? active.data : {};
     const model = (d.step_kind || "").startsWith("agent") ? (d.model || "unknown") : "";
-    const meta = [d.step_kind || d.step || "", model, "running…"].filter(Boolean).join(" · ");
+    const meta = [d.step || d.step_kind || "", d.step ? d.step_kind : "", model, "running…"].filter(Boolean).join(" · ");
     pills.push(`<span class="pill RUNNING" title="${esc(d.step || "")}">${esc(meta)}</span>`);
   }
   if (!pills.length) { box.innerHTML = `<span class="muted">step events stream in as the run progresses…</span>`; return; }
