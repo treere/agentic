@@ -36,7 +36,9 @@ class Executor:
         self._pending_params: dict[str, dict] = {}
         self._running_keys: dict[str, str] = {}  # lock_key -> run_id (executing only)
         self._running_ids: set[str] = set()
-        self._paused_keys: set[str] = set()  # workspace keys paused after a FAILED run
+        # Workspace keys paused after a FAILED run; persisted in the store
+        # so pauses survive restarts (loaded here, before any scheduling).
+        self._paused_keys: set[str] = set(store.list_paused_workspaces())
         self._stopping = False
         try:
             self._daily_token_budget = int(os.environ.get("DEV_SWARM_DAILY_TOKEN_BUDGET") or 0)
@@ -415,6 +417,11 @@ class Executor:
             pending = [rid for rid in list(self._pending)
                        if (self._pending_params.get(rid) or {}).get("workspace") in cleared]
             self._cond.notify_all()
+        if workspace:
+            for key in cleared:
+                self.store.resume_workspace(key)
+        elif cleared:
+            self.store.clear_paused_workspaces()
         for rid in pending:
             self.store.append_event(rid, "queue_resumed", {"workspace": workspace or "all"})
             event(rid, "queue_resumed", workspace=workspace or "")
@@ -528,6 +535,7 @@ class Executor:
             finally:
                 if outcome == "FAILED" and params["pipeline"].project.pause_queue_on_failure:
                     self._paused_keys.add(params["workspace"])
+                    self.store.pause_workspace(params["workspace"])
                     self.store.append_event(params["run_id"], "queue_paused",
                                             {"workspace": params["workspace"]})
                     event(params["run_id"], "queue_paused", workspace=params["workspace"])

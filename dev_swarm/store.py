@@ -58,6 +58,10 @@ class RunStore:
                     source_run TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"""
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_ws ON memory_entries(workspace_dir, id)")
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS paused_workspaces(
+                    workspace_dir TEXT PRIMARY KEY, paused_at TEXT NOT NULL)"""
+            )
         self.migrate()
 
     def migrate(self) -> None:
@@ -289,6 +293,28 @@ class RunStore:
             conn.isolation_level = None
             conn.execute("VACUUM")
         return len(ids), ev_total
+
+    # -- paused workspaces (queue pause-on-failure, durable) ------------
+
+    def pause_workspace(self, workspace_dir: str) -> None:
+        with self._connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO paused_workspaces(workspace_dir, paused_at) VALUES(?, ?)",
+                         (workspace_dir, _now()))
+
+    def resume_workspace(self, workspace_dir: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM paused_workspaces WHERE workspace_dir = ?", (workspace_dir,))
+            return bool(cur.rowcount)
+
+    def clear_paused_workspaces(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM paused_workspaces")
+            return int(cur.rowcount or 0)
+
+    def list_paused_workspaces(self) -> set[str]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT workspace_dir FROM paused_workspaces").fetchall()
+            return {r["workspace_dir"] for r in rows}
 
     # -- events ----------------------------------------------------------
     def append_event(self, run_id: str, kind: str, payload: dict[str, Any]) -> None:

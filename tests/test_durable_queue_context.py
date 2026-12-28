@@ -349,3 +349,31 @@ def test_pause_queue_on_failure_then_resume(tmp_path: Path):
         assert _wait_outcome(store, second)["outcome"] == "FAILED"  # fail step runs again
     finally:
         ex.shutdown()
+
+
+def test_pause_survives_restart(tmp_path: Path):
+    repo = _repo(tmp_path, pipeline=PAUSE_PIPE, name="pause2")
+    pipe = load_pipeline(repo / ".devswarm" / "pipeline.toml")
+    store = RunStore(tmp_path / "pause2.db")
+    ex = Executor(store, pool_size=1)
+    ex2 = None
+    try:
+        first = ex.submit("first", str(repo), pipeline=pipe,
+                          request={"task": "first", "workspace_dir": str(repo)})
+        second = ex.submit("second", str(repo), pipeline=pipe,
+                           request={"task": "second", "workspace_dir": str(repo)})
+        assert _wait_outcome(store, first)["outcome"] == "FAILED"
+        time.sleep(0.5)
+        assert store.get_run(second)["outcome"] == "QUEUED"
+        ex.shutdown()  # graceful stop: pause must persist in the store
+        ex2 = Executor(store, pool_size=1)
+        time.sleep(0.5)
+        assert store.get_run(second)["outcome"] == "QUEUED"  # still paused after restart
+        snap = {e["run_id"]: e for e in ex2.queue_snapshot()}
+        assert snap[second]["paused"] is True
+        assert ex2.resume_queue() == 1
+        assert _wait_outcome(store, second)["outcome"] == "FAILED"
+        assert store.list_paused_workspaces() == {str(repo)}  # re-paused by the new failure
+    finally:
+        if ex2 is not None:
+            ex2.shutdown()

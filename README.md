@@ -286,7 +286,7 @@ brief — never the reviewer. CLI runs can opt in with
   or the MCP control server). With `pause_queue_on_failure`, a FAILED run pauses its
   workspace queue (committed artifacts stay, so the next run does not fail on them in a
   chain) until resumed via `POST /queue/resume`, `dev-swarm queue --server <url> --resume`
-  or the dashboard Resume button. `[project] on_failure` runs an argv hook on non-DONE
+  or the dashboard Resume button (pauses are persisted in the store and survive restarts). `[project] on_failure` runs an argv hook on non-DONE
   runs before the queue advances (e.g. to park state for manual inspection).
 
 [[steps]]
