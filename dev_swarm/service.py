@@ -45,6 +45,10 @@ class SubmitRequest(BaseModel):
     model: str | None = None
 
 
+class QueueResumeRequest(BaseModel):
+    workspace: str = ""
+
+
 class ApproveRequest(BaseModel):
     decision: str = Field(pattern="^(approve|reject)$")
 
@@ -117,7 +121,7 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
         @app.middleware("http")
         async def _require_token(request: Request, call_next):
             path = request.url.path
-            if path.startswith("/runs") or path.startswith("/projects") or path == "/queue":
+            if path.startswith("/runs") or path.startswith("/projects") or path == "/queue" or path.startswith("/queue/"):
                 supplied = (request.headers.get("x-devswarm-token")
                             or request.query_params.get("token") or "")
                 if not hmac.compare_digest(supplied, token):
@@ -308,6 +312,11 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
     @app.get("/queue")
     def queue_list() -> dict[str, Any]:
         return {"queue": executor.queue_snapshot()}
+
+    @app.post("/queue/resume")
+    def queue_resume(req: QueueResumeRequest) -> dict[str, Any]:
+        resumed = executor.resume_queue(req.workspace or None)
+        return {"resumed": resumed, "paused_workspaces": executor.paused_workspaces()}
 
     @app.patch("/runs/{run_id}")
     def update_run(run_id: str, req: QueueUpdateRequest) -> dict[str, Any]:

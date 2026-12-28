@@ -272,3 +272,18 @@ def test_queue_endpoint_requires_token(tmp_path: Path):
         assert ok.status_code == 200 and ok.json()["queue"] == []
     finally:
         app.state.executor.shutdown()
+
+
+def test_queue_resume_endpoint_and_auth(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from dev_swarm.service import create_app
+
+    app = create_app(tmp_path / "resume.db", pool_size=1, auth_token="s3cret")
+    client = TestClient(app, raise_server_exceptions=False)
+    try:
+        assert client.post("/queue/resume", json={}).status_code == 401  # /queue/* is guarded too
+        ok = client.post("/queue/resume", json={}, headers={"x-devswarm-token": "s3cret"})
+        assert ok.status_code == 200 and ok.json()["resumed"] == 0
+    finally:
+        app.state.executor.shutdown()

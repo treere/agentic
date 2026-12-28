@@ -1,7 +1,7 @@
 /* dev-swarm dashboard. Vanilla JS, no dependencies. API: GET /runs, /runs/:id, /runs/:id/events, /runs/:id/diff, POST /runs, /runs/:id/retry, DELETE /runs/:id. */
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const KINDS = ["submitted", "phase", "step", "step_started", "step_skipped", "tool_repeat", "classified", "risk_assessed", "memory_recalled", "budget_warning", "tool_call", "tool_result", "progress", "approval_requested", "approval_granted", "approval_rejected", "approval_timeout", "cleanup", "cleanup_failed", "worktree_cleanup_failed", "retry", "failed", "done", "cancelled", "interrupted", "result"];
+const KINDS = ["submitted", "phase", "step", "step_started", "step_skipped", "tool_repeat", "classified", "risk_assessed", "memory_recalled", "budget_warning", "tool_call", "tool_result", "progress", "queue_paused", "queue_resumed", "approval_requested", "approval_granted", "approval_rejected", "approval_timeout", "cleanup", "cleanup_failed", "worktree_cleanup_failed", "retry", "failed", "done", "cancelled", "interrupted", "result"];
 // Optional API token (password-protected LAN deploys): ?token=... on first
 // load is stored once; APIs send it as a header, EventSource as a query.
 const swarmToken = (() => {
@@ -114,7 +114,7 @@ addEventListener("hashchange", route);
 async function showRuns() {
   state.runId = null;
   const view = $("#view");
-  view.innerHTML = `    <div class="card" id="queueCard" hidden><h2>Queue</h2><div id="queueBody"></div></div>
+  view.innerHTML = `    <div class="card" id="queueCard" hidden><h2>Queue <button id="resumeQueueBtn" class="ghost">Resume</button></h2><div id="queueBody"></div></div>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Search task or id…" value="${esc(state.q)}">
       ${["ALL", "RUNNING", "QUEUED", "DONE", "FAILED", "CANCELLED", "INTERRUPTED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}
@@ -158,7 +158,7 @@ async function refreshQueue() {
     if (!card || !body) return;
     const entries = data.queue || [];
     card.hidden = !entries.length;
-    body.innerHTML = entries.map((e) => `<div class="row"><span class="mono">#${e.position_in_workspace}</span> <span class="mono">${esc(e.run_id)}</span> ${esc(e.task || "")} <span class="muted">${esc((e.workspace || "").split("/").pop())} · ${timeago(e.enqueued_at)}</span> <button data-qpromote="${e.run_id}">Promote</button> <button data-qedit="${e.run_id}">Edit</button> <button class="danger" data-qcancel="${e.run_id}">Cancel</button></div>`).join("");
+    body.innerHTML = entries.map((e) => `<div class="row"><span class="mono">#${e.position_in_workspace}</span> <span class="mono">${esc(e.run_id)}</span> ${esc(e.task || "")} <span class="muted">${esc((e.workspace || "").split("/").pop())} · ${timeago(e.enqueued_at)}</span>${e.paused ? ' <span class="pill warn">paused</span>' : ""} <button data-qpromote="${e.run_id}">Promote</button> <button data-qedit="${e.run_id}">Edit</button> <button class="danger" data-qcancel="${e.run_id}">Cancel</button></div>`).join("");
     body.querySelectorAll("[data-qcancel]").forEach((b) => (b.onclick = async () => {
       try { await api(`/runs/${b.dataset.qcancel}`, { method: "DELETE" }); toast("cancelled queued run"); refreshQueue(); }
       catch (ex) { toast(ex.message, true); }
@@ -168,6 +168,13 @@ async function refreshQueue() {
       catch (ex) { toast(ex.message, true); }
     }));
     body.querySelectorAll("[data-qedit]").forEach((b) => (b.onclick = () => editQueued(b.dataset.qedit)));
+    const resumeBtn = $("#resumeQueueBtn");
+    if (resumeBtn) resumeBtn.onclick = async () => {
+      try {
+        const r = await api("/queue/resume", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+        toast(`resumed ${r.resumed} queued run(s)`); refreshQueue();
+      } catch (ex) { toast(ex.message, true); }
+    };
   } catch { /* queue panel is best-effort */ }
   finally { queueBusy = false; }
 }
@@ -311,7 +318,7 @@ async function showProject(id) {
     </div>
     <div class="card"><h2>Memory</h2><div id="memoryBody"><p class="muted">Loading…</p></div></div>
     <div class="card"><h2>Configuration <select id="configPipeline"><option value="">Default (project pipeline)</option></select></h2><div id="configBody"><p class="muted">Loading…</p></div></div>
-        <div class="card" id="queueCard" hidden><h2>Queue</h2><div id="queueBody"></div></div>
+        <div class="card" id="queueCard" hidden><h2>Queue <button id="resumeQueueBtn" class="ghost">Resume</button></h2><div id="queueBody"></div></div>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Search task or id…" value="${esc(state.q)}">
       ${["ALL", "RUNNING", "QUEUED", "DONE", "FAILED", "CANCELLED", "INTERRUPTED"].map((s) => `<button class="chip${state.status === s ? " on" : ""}" data-st="${s}">${s}</button>`).join("")}

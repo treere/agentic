@@ -520,6 +520,32 @@ def _prepare_execution(ws: Workspace, task: str, result: RunResult,
     return exec_ws, wt_path, None
 
 
+def _run_on_failure_hook(exec_ws: Workspace, pipeline: PipelineConfig, config, cancel, result: RunResult) -> None:
+    """Run the project [project] on_failure argv on a non-DONE run.
+
+    Runs in run_pipeline's finally, before the workspace lock is released
+    (so before the executor can advance the queue). Hook failures never
+    mask the run outcome: they are recorded as events/warnings.
+    """
+    argv = list(pipeline.project.on_failure)
+    try:
+        res = tools_cmd.run_command(exec_ws, argv,
+                                    timeout=float(getattr(config, "command_timeout", 120.0) or 120.0),
+                                    cancel=cancel)
+    except Exception as exc:
+        event(result.run_id, "on_failure_failed", error=str(exc)[:300])
+        result.warnings.append(f"on_failure hook failed: {exc}"[:300])
+        return
+    if res.cancelled:
+        return  # operator cancelled the run; the hook did not execute
+    tail = redact((res.stderr or res.stdout or "")[-1000:])
+    if res.exit_code or res.timed_out:
+        event(result.run_id, "on_failure_failed", exit_code=res.exit_code, output=tail)
+        result.warnings.append(f"on_failure hook failed (exit {res.exit_code})")
+    else:
+        event(result.run_id, "on_failure", exit_code=0, output=tail)
+
+
 def _cleanup_failure_leftovers(exec_ws: Workspace, result: RunResult) -> None:
     """Stash a failed/cancelled in-place run's leftovers (cleanup_on_failure).
 
@@ -812,6 +838,8 @@ def run_pipeline(
     finally:
         if wt_path is None and pipeline.project.cleanup_on_failure and result.outcome != "DONE":
             _cleanup_failure_leftovers(exec_ws, result)
+        if pipeline.project.on_failure and result.outcome != "DONE":
+            _run_on_failure_hook(exec_ws, pipeline, config, cancel, result)
         _release_execution(ws, wt_path, exec_ws, result)
 
 

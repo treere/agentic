@@ -36,6 +36,7 @@ class Executor:
         self._pending_params: dict[str, dict] = {}
         self._running_keys: dict[str, str] = {}  # lock_key -> run_id (executing only)
         self._running_ids: set[str] = set()
+        self._paused_keys: set[str] = set()  # workspace keys paused after a FAILED run
         self._stopping = False
         try:
             self._daily_token_budget = int(os.environ.get("DEV_SWARM_DAILY_TOKEN_BUDGET") or 0)
@@ -313,6 +314,7 @@ class Executor:
                     "worktree": lock_key != params["workspace"],
                     "pipeline_name": getattr(params["config"], "pipeline_name", ""),
                     "enqueued_at": params["enqueued_at"],
+                    "paused": params["workspace"] in self._paused_keys,
                 })
             return out
 
@@ -393,6 +395,35 @@ class Executor:
             self._cond.notify_all()
             return True
 
+    def resume_queue(self, workspace: str | None = None) -> int:
+        """Resume paused queues (one workspace, or all); return resumed pending count.
+
+        Queues pause after a FAILED run when the project sets
+        pause_queue_on_failure (see _worker).
+        """
+        with self._cond:
+            if workspace:
+                try:
+                    key = str(Path(workspace).expanduser().resolve())
+                except Exception:
+                    key = workspace
+                cleared = {key} if key in self._paused_keys else set()
+                self._paused_keys.discard(key)
+            else:
+                cleared = set(self._paused_keys)
+                self._paused_keys.clear()
+            pending = [rid for rid in list(self._pending)
+                       if (self._pending_params.get(rid) or {}).get("workspace") in cleared]
+            self._cond.notify_all()
+        for rid in pending:
+            self.store.append_event(rid, "queue_resumed", {"workspace": workspace or "all"})
+            event(rid, "queue_resumed", workspace=workspace or "")
+        return len(pending)
+
+    def paused_workspaces(self) -> list[str]:
+        with self._lock:
+            return sorted(self._paused_keys)
+
     def resubmit(self, run_id: str) -> str:
         """Start a new run with the exact parameters stored for *run_id*."""
         stored = self.store.get_request(run_id)
@@ -469,7 +500,8 @@ class Executor:
                         return
                     for rid in list(self._pending):
                         cand = self._pending_params.get(rid)
-                        if cand is not None and cand["lock_key"] not in self._running_keys:
+                        if cand is not None and cand["lock_key"] not in self._running_keys \
+                                and cand["workspace"] not in self._paused_keys:
                             params = cand
                             self._pending.remove(rid)
                             self._pending_params.pop(rid, None)
@@ -480,6 +512,7 @@ class Executor:
                         self._cond.wait(timeout=0.5)
             self.store.update_run(params["run_id"], {"outcome": "RUNNING", "phase": "plan",
                                   "started_at": datetime.now(timezone.utc).isoformat()})
+            outcome: str | None = None
             try:
                 if self._daily_token_budget > 0 and \
                         self.store.tokens_today(params["workspace"]) >= self._daily_token_budget:
@@ -489,15 +522,21 @@ class Executor:
                     self.store.update_run(params["run_id"], {
                         "outcome": "FAILED", "phase": "failed", "error": msg,
                         "finished_at": datetime.now(timezone.utc).isoformat()})
+                    outcome = "FAILED"
                 else:
-                    self._run(params)
+                    outcome = self._run(params)
             finally:
+                if outcome == "FAILED" and params["pipeline"].project.pause_queue_on_failure:
+                    self._paused_keys.add(params["workspace"])
+                    self.store.append_event(params["run_id"], "queue_paused",
+                                            {"workspace": params["workspace"]})
+                    event(params["run_id"], "queue_paused", workspace=params["workspace"])
                 with self._cond:
                     self._running_keys.pop(params["lock_key"], None)
                     self._running_ids.discard(params["run_id"])
                     self._cond.notify_all()
 
-    def _run(self, params: dict) -> None:
+    def _run(self, params: dict) -> str:
         from .dotenv import scoped_env
 
         run_id = params["run_id"]
@@ -511,9 +550,11 @@ class Executor:
                                   approval_waiter=params["approval_waiter"],
                                   store=self.store)
             self.store.save_result(result)
+            return str(result.outcome)
         except Exception as exc:  # never let the thread die silently
             self.store.append_event(run_id, "failed", {"error": str(exc)[:300]})
             self.store.update_run(run_id, {"outcome": "FAILED", "phase": "failed", "error": str(exc)[:500]})
+            return "FAILED"
         finally:
             with self._lock:
                 self._tokens.pop(run_id, None)

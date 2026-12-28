@@ -293,6 +293,30 @@ def _cmd_memory(args) -> int:
 def _cmd_queue(args) -> int:
     """List QUEUED runs from a live service (--server) or a --db store."""
     import json as _json
+    if getattr(args, "resume", None) is not None:
+        if not getattr(args, "server", None):
+            print("queue --resume requires --server (pauses live in the service process)", file=sys.stderr)
+            return 2
+        import os as _os2
+        import urllib.request
+
+        _headers = {"Content-Type": "application/json"}
+        _tok = _os2.environ.get("DEV_SWARM_TOKEN") or ""
+        if _tok:
+            _headers["X-DevSwarm-Token"] = _tok
+        _req = urllib.request.Request(
+            f"{args.server.rstrip('/')}/queue/resume",
+            data=_json.dumps({"workspace": args.resume}).encode(),
+            headers=_headers, method="POST")
+        try:
+            with urllib.request.urlopen(_req, timeout=15) as resp:
+                _result = _json.load(resp)
+        except Exception as exc:
+            print(f"cannot resume queue on {args.server}: {exc}", file=sys.stderr)
+            return 1
+        print(f"resumed {_result.get('resumed', 0)} queued run(s); "
+              f"still paused: {_result.get('paused_workspaces', []) or 'none'}")
+        return 0
     import urllib.request
 
     if getattr(args, "server", None):

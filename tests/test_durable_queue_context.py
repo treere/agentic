@@ -274,3 +274,78 @@ def test_summary_includes_current_step(tmp_path: Path):
     summary = present_summary(rows[0])
     assert summary["current_step"] == "implement"
     assert summary["current_step_started_at"].startswith("2026-01-01")
+
+
+FAIL_PIPE = """
+[project]
+on_failure = ["python3", "-c", "open('HOOK_RAN', 'w').write('x')"]
+
+[[steps]]
+name = "boom"
+uses = "fail"
+message = "boom"
+
+[done_when]
+plan = false
+tests_passed = false
+approved = false
+committed = false
+"""
+
+PAUSE_PIPE = """
+[project]
+pause_queue_on_failure = true
+
+[[steps]]
+name = "boom"
+uses = "fail"
+message = "boom"
+
+[done_when]
+plan = false
+tests_passed = false
+approved = false
+committed = false
+"""
+
+
+def test_on_failure_hook_runs_on_failed_run(tmp_path: Path):
+    repo = _repo(tmp_path, pipeline=FAIL_PIPE, name="hook")
+    result = run_pipeline("t", str(repo), RunConfig(),
+                          load_pipeline(repo / ".devswarm" / "pipeline.toml"))
+    assert result.outcome == "FAILED"
+    assert (repo / "HOOK_RAN").exists()
+
+
+def test_on_failure_hook_skipped_on_done(tmp_path: Path):
+    repo = _repo(tmp_path, name="hookok")
+    pipe_text = (repo / ".devswarm" / "pipeline.toml").read_text()
+    pipe_text = '[project]\non_failure = ["python3", "-c", "open(\'HOOK_RAN\', \'w\').write(\'x\')"]\n\n' + pipe_text
+    (repo / ".devswarm" / "pipeline.toml").write_text(pipe_text)
+    roles = Roles(plan=lambda ctx: Plan(summary="p"),
+                  code=lambda ctx, plan, fb: CodeChange(summary="c", changed_files=[]))
+    result = run_pipeline("t", str(repo), RunConfig(),
+                          load_pipeline(repo / ".devswarm" / "pipeline.toml"), roles=roles)
+    assert result.outcome == "DONE"
+    assert not (repo / "HOOK_RAN").exists()
+
+
+def test_pause_queue_on_failure_then_resume(tmp_path: Path):
+    repo = _repo(tmp_path, pipeline=PAUSE_PIPE, name="pause")
+    pipe = load_pipeline(repo / ".devswarm" / "pipeline.toml")
+    store = RunStore(tmp_path / "pause.db")
+    ex = Executor(store, pool_size=1)
+    try:
+        first = ex.submit("first", str(repo), pipeline=pipe,
+                          request={"task": "first", "workspace_dir": str(repo)})
+        second = ex.submit("second", str(repo), pipeline=pipe,
+                           request={"task": "second", "workspace_dir": str(repo)})
+        assert _wait_outcome(store, first)["outcome"] == "FAILED"
+        time.sleep(0.5)  # the worker had its chance to start the second run
+        assert store.get_run(second)["outcome"] == "QUEUED"  # paused, not chained into failure
+        snap = {e["run_id"]: e for e in ex.queue_snapshot()}
+        assert snap[second]["paused"] is True
+        assert ex.resume_queue() == 1
+        assert _wait_outcome(store, second)["outcome"] == "FAILED"  # fail step runs again
+    finally:
+        ex.shutdown()

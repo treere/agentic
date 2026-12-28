@@ -168,6 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
     qq = sub.add_parser("queue", help="List queued runs (from a service or a --db store).")
     qq.add_argument("--server", default=None, help="Service URL (default: read --db).")
     qq.add_argument("--db", default=".dev_swarm.db")
+    qq.add_argument("--resume", nargs="?", const="", default=None, metavar="WORKSPACE",
+                    help="Resume paused queues via the service (requires --server; empty = all workspaces).")
 
     h = sub.add_parser("history", help="Browse recorded runs (service store).")
     h.add_argument("run_id", nargs="?", default=None, help="Show one run's timeline.")

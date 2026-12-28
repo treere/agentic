@@ -198,6 +198,8 @@ worktree_supported = false   # forbid worktrees for this project (422 on request
 worktree_default = true      # runs default to worktree mode
 commit_to_base = true        # integrate commits directly on the current branch (no task branch; worktrees forbidden)
 cleanup_on_failure = true    # stash leftovers after FAILED/CANCELLED in-place runs so the next run starts clean
+pause_queue_on_failure = true # pause this workspace's queue after a FAILED run until resumed
+on_failure = ["python3", "scripts/on_failure.py"]  # optional argv hook on non-DONE runs, before the queue advances
 base_branch = "main"         # default starting branch (blank = current HEAD)
 auto_merge_below = "off"       # auto-merge when reviewer risk is below this: off|low|medium|high (never implicit main/master)
 coder_check = ["npx", "tsc", "--noEmit"]  # optional argv the coder may run via its run_check tool
@@ -281,7 +283,11 @@ brief — never the reviewer. CLI runs can opt in with
   Queued runs survive a service restart — they are re-enqueued at startup from their
   stored requests — while runs that were executing are marked `INTERRUPTED`. Queued
   runs can be edited, promoted or cancelled (dashboard queue panel, `dev-swarm queue`,
-  or the MCP control server).
+  or the MCP control server). With `pause_queue_on_failure`, a FAILED run pauses its
+  workspace queue (committed artifacts stay, so the next run does not fail on them in a
+  chain) until resumed via `POST /queue/resume`, `dev-swarm queue --server <url> --resume`
+  or the dashboard Resume button. `[project] on_failure` runs an argv hook on non-DONE
+  runs before the queue advances (e.g. to park state for manual inspection).
 
 [[steps]]
 name = "lint"

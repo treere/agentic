@@ -250,6 +250,8 @@ class ProjectConfig(BaseModel):
     worktree_default: bool = False
     commit_to_base: bool = False  # integrator commits on the current branch; worktrees forbidden
     cleanup_on_failure: bool = False  # stash leftovers after non-DONE in-place runs (see orchestrator)
+    pause_queue_on_failure: bool = False  # pause this workspace's queue after a FAILED run until resumed
+    on_failure: list[str] = Field(default_factory=list)  # argv hook on non-DONE runs, before the queue advances
     coder_check: list[str] = Field(default_factory=list)  # optional argv the coder may run via run_check tool
     coder_write_tools: bool = False  # coder may write files incrementally via native write_file tool
     history_max_turns: int = Field(default=0, ge=0)  # within-call compaction bound; 0 = off (between-step trim falls back to 20)
