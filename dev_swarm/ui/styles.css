@@ -68,7 +68,7 @@ table.runs tbody tr:hover { background: var(--surface); }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: .2rem .8rem; font-size: .88rem; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
 .kv a { color: var(--accent); }
-.actions { display: flex; gap: .5rem; margin: .6rem 0; }
+.actions { display: flex; gap: .5rem; margin: .6rem 0; flex-wrap: wrap; }
 
 /* stepper */
 .stepper { display: flex; gap: 0; margin: .8rem 0; overflow-x: auto; }
@@ -95,7 +95,7 @@ dialog input[type="text"], dialog input:not([type]), dialog input[type="number"]
 dialog select {
   width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
   border-radius: var(--radius); padding: .4rem .5rem; margin-top: .2rem; }
-.row { display: flex; gap: .5rem; align-items: center; }
+.row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
 .row.end { justify-content: flex-end; }
 .error { color: var(--bad); font-size: .82rem; min-height: 1.2em; }
 
@@ -109,10 +109,32 @@ dialog select {
 .empty { color: var(--muted); text-align: center; padding: 2.5rem 0; }
 
 @media (max-width: 640px) {
+  body { padding: 0 .6rem 2rem; }
+  .topbar { flex-wrap: wrap; gap: .5rem; padding: .6rem 0; margin-bottom: .8rem; }
+  .brand { font-size: 1rem; }
+  .tabs-nav { order: 3; width: 100%; }
+  .tabs-nav a { padding: .35rem 0; }
+  .conn #connText { display: none; }
+  button { min-height: 2.5rem; }
+  .copy { min-height: 0; padding: .3rem .55rem; }
+  .toolbar input[type="search"] { flex: 1 1 100%; min-width: 0; font-size: 1rem; }
   table.runs thead { display: none; }
   table.runs tr { display: block; border: 1px solid var(--border);
-    border-radius: var(--radius); margin-bottom: .5rem; padding: .3rem .5rem; }
-  table.runs td { display: block; border: none; padding: .15rem 0; }
+    border-radius: var(--radius); margin-bottom: .5rem; padding: .45rem .6rem; }
+  table.runs td { display: block; border: none; padding: .12rem 0; }
+  table.runs td:nth-child(5) { display: none; } /* iters: also in the detail header */
+  table.runs td:nth-child(2) { font-size: .95rem; }
+  .kv { grid-template-columns: 1fr; gap: .05rem .8rem; }
+  .kv dt { margin-top: .5rem; font-size: .78rem; }
+  .card { padding: .7rem .8rem; margin: .6rem 0; }
+  .card h2 { font-size: .98rem; }
+  .tabs button { flex: 1; padding: .6rem .4rem; }
+  .step { min-width: 4.2rem; font-size: .68rem; }
+  pre.log { max-height: 50vh; font-size: .72rem; }
+  dialog { padding: .9rem; }
+  dialog input, dialog select { font-size: 1rem; padding: .55rem .5rem; }
+  #toasts { left: .8rem; right: .8rem; }
+  .toast { max-width: none; }
 }
 
 .stepper .step.skipped { opacity: .55; }
