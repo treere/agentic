@@ -310,7 +310,7 @@ class Executor:
                 per_key[lock_key] = per_key.get(lock_key, 0) + 1
                 out.append({
                     "run_id": rid, "workspace": params["workspace"],
-                    "task": str(params["task"])[:120],
+                    "task": str(params["task"]),
                     "position_global": idx + 1,
                     "position_in_workspace": per_key[lock_key],
                     "worktree": lock_key != params["workspace"],

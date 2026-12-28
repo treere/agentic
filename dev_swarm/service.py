@@ -370,15 +370,15 @@ def create_app(store_path: str | Path = ".dev_swarm.db", pool_size: int = 4,
 
     @app.get("/")
     def index() -> FileResponse:
-        return FileResponse(UI_DIR / "index.html")
+        return FileResponse(UI_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/styles.css")
     def styles() -> FileResponse:
-        return FileResponse(UI_DIR / "styles.css", media_type="text/css")
+        return FileResponse(UI_DIR / "styles.css", media_type="text/css", headers={"Cache-Control": "no-cache"})
 
     @app.get("/app.js")
     def app_js() -> FileResponse:
-        return FileResponse(UI_DIR / "app.js", media_type="application/javascript")
+        return FileResponse(UI_DIR / "app.js", media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
     return app
 

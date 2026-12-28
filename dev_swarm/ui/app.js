@@ -158,7 +158,7 @@ async function refreshQueue() {
     if (!card || !body) return;
     const entries = data.queue || [];
     card.hidden = !entries.length;
-    body.innerHTML = entries.map((e) => `<div class="row"><span class="mono">#${e.position_in_workspace}</span> <span class="mono">${esc(e.run_id)}</span> ${esc(e.task || "")} <span class="muted">${esc((e.workspace || "").split("/").pop())} · ${timeago(e.enqueued_at)}</span>${e.paused ? ' <span class="pill warn">paused</span>' : ""} <button data-qpromote="${e.run_id}">Promote</button> <button data-qedit="${e.run_id}">Edit</button> <button class="danger" data-qcancel="${e.run_id}">Cancel</button></div>`).join("");
+    body.innerHTML = entries.map((e) => `<div class="row"><span class="mono">#${e.position_in_workspace}</span> <span class="mono">${esc(e.run_id)}</span> <span class="task-cell" title="${esc(e.task || "")}">${esc(e.task || "")}</span> <span class="muted">${esc((e.workspace || "").split("/").pop())} · ${timeago(e.enqueued_at)}</span>${e.paused ? ' <span class="pill warn">paused</span>' : ""} <button data-qpromote="${e.run_id}">Promote</button> <button data-qedit="${e.run_id}">Edit</button> <button class="danger" data-qcancel="${e.run_id}">Cancel</button></div>`).join("");
     body.querySelectorAll("[data-qcancel]").forEach((b) => (b.onclick = async () => {
       try { await api(`/runs/${b.dataset.qcancel}`, { method: "DELETE" }); toast("cancelled queued run"); refreshQueue(); }
       catch (ex) { toast(ex.message, true); }
@@ -205,7 +205,7 @@ function paintRuns() {
   body.innerHTML = `<table class="runs"><thead><tr><th>run</th><th>task</th><th>outcome</th><th>phase</th><th>iters</th><th>age</th><th>took</th></tr></thead><tbody>` +
     rows.map((r) => `<tr data-run="${r.run_id}">
       <td class="mono">${r.run_id} <button class="copy" data-copy="${r.run_id}" title="copy run id">⧉</button></td>
-      <td>${esc(r.task.slice(0, 70))}</td>
+      <td><span class="task-cell" title="${esc(r.task)}">${esc(r.task)}</span></td>
       <td><span class="pill ${r.outcome}">${r.outcome}${r.outcome === "QUEUED" && r.queue_position ? " #" + r.queue_position : ""}</span></td>
       <td class="mono" title="${esc(r.phase || "")}">${esc(r.current_step || r.phase)}</td><td>${r.iterations}</td>
       <td class="muted" title="${esc(r.created_at || "")}">${timeago(r.created_at)}</td>
@@ -395,7 +395,7 @@ async function showRun(runId, follow) {
       <button class="copy" id="copyId" title="copy run id">⧉</button>
       <span class="pill ${r.outcome}">${r.outcome}</span></h2>
       <dl class="kv">
-        <dt>task</dt><dd>${esc(r.task)}</dd>
+        <dt>task</dt><dd class="task">${esc(r.task)}</dd>
         <dt>workspace</dt>${wsCell}
         <dt>pipeline</dt><dd class="mono">${esc(r.pipeline_source || "default")}</dd>
         <dt>kind</dt><dd class="mono">${esc(r.plan?.kind || r.classified_kind || "—")}</dd>

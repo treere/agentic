@@ -149,6 +149,8 @@ def test_ui_serves_dashboard(tmp_path: Path):
     assert js.status_code == 200 and "javascript" in js.headers["content-type"]
     assert "EventSource" in js.text and "stepper" in js.text
     assert "fmtMs" in js.text and 'd.step || d.step_kind' in js.text  # step name first, human durations
+    assert "task-cell" in js.text and "pre-wrap" in css.text  # multiline tasks stay readable
+    assert js.headers.get("cache-control") == "no-cache"  # updated UI never ships stale from cache
 
 
 def test_cli_submit_and_watch_e2e(git_repo: Path, tmp_path: Path):

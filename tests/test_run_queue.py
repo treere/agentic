@@ -287,3 +287,44 @@ def test_queue_resume_endpoint_and_auth(tmp_path: Path):
         assert ok.status_code == 200 and ok.json()["resumed"] == 0
     finally:
         app.state.executor.shutdown()
+
+
+def test_queue_returns_full_multiline_task(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from dev_swarm.service import create_app
+
+    repo = _repo(tmp_path, pipeline=GATED_PLAN, name="multiline")
+    (repo / ".devswarm").mkdir(exist_ok=True)
+    (repo / "pipe.toml").rename(repo / ".devswarm" / "pipeline.toml")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "pipeline"], cwd=repo, check=True)
+
+    store = RunStore(tmp_path / "ml.db")
+    app = create_app(tmp_path / "ml.db")
+    client = TestClient(app, raise_server_exceptions=False)
+    try:
+        r1 = client.post("/runs", json={"task": "first", "workspace_dir": str(repo)})
+        run1 = r1.json()["run_id"]
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if client.get(f"/runs/{run1}").json().get("awaiting_approval"):
+                break
+            time.sleep(0.2)
+        long_task = "first line\n- bullet one\n- bullet two\n" + "x" * 200
+        r2 = client.post("/runs", json={"task": long_task, "workspace_dir": str(repo)})
+        assert r2.status_code == 202
+        entries = {e["run_id"]: e for e in client.get("/queue").json()["queue"]}
+        assert entries[r2.json()["run_id"]]["task"] == long_task  # not truncated at 120
+        assert client.post(f"/runs/{run1}/approve", json={"decision": "approve"}).status_code == 200
+        assert _wait_done(store, run1)["outcome"] == "DONE"
+        run2 = r2.json()["run_id"]
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if client.get(f"/runs/{run2}").json().get("awaiting_approval"):
+                break
+            time.sleep(0.2)
+        assert client.post(f"/runs/{run2}/approve", json={"decision": "approve"}).status_code == 200
+        assert _wait_done(store, run2)["outcome"] == "DONE"
+    finally:
+        app.state.executor.shutdown()
