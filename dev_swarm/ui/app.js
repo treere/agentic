@@ -647,10 +647,13 @@ function followRun(runId, live) {
       if (state.tab === "overview") paintSteps(runId);
     };
     const seenIds = new Set((state.events[runId] || []).map((e) => e.id).filter((x) => x != null));
-    es.onmessage = (e) => {
+    // Dual-mode: unnamed events (current server, kind in payload) via
+    // onmessage, plus named-event listeners for older servers that still
+    // emit "event: <kind>" lines. Dedup by event id makes overlap harmless.
+    const onEvt = (e, fallbackKind) => {
       let data = e.data;
       try { data = JSON.parse(data); } catch { /* keep raw */ }
-      const kind = (data && typeof data === "object" && data.kind) || "message";
+      const kind = (data && typeof data === "object" && data.kind) || fallbackKind || "message";
       if (kind === "done") { stopFollow(); if (state.runId === runId) showRun(runId, false); return; }
       const n = Number(e.lastEventId);
       const eid = e.lastEventId && !Number.isNaN(n) ? n : null;
@@ -658,6 +661,8 @@ function followRun(runId, live) {
       if (eid != null) seenIds.add(eid);
       push(kind, data, e.lastEventId);
     };
+    es.onmessage = (e) => onEvt(e);
+    KINDS.forEach((k) => es.addEventListener(k, (e) => onEvt(e, k)));
     es.onerror = () => { if (es.readyState === 2) showRun(runId, false); };
   } catch {
     state.poller = setInterval(() => { if (!document.hidden && state.runId === runId) showRun(runId, false); }, 5000);
