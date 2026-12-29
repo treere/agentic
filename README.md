@@ -205,6 +205,8 @@ auto_merge_below = "off"       # auto-merge when reviewer risk is below this: of
 coder_check = ["npx", "tsc", "--noEmit"]  # optional argv the coder may run via its run_check tool
 coder_write_tools = true       # optional: coder writes files incrementally via a native write_file tool
 reasoning_effort = "high"      # optional: forwarded as a model setting (per-agent override available)
+history_summary_refresh_turns = 10  # summarize strategy: aged turns before rebuilding the summary
+history_summary_model = "custom:cheap-model"  # optional summarizer model override (default: run model)
 ```
 
 `commit_to_base = true` is for single-branch/personal repos: the integrator

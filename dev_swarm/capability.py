@@ -38,7 +38,7 @@ def _turns(messages: list) -> list[list]:
     return turns
 
 
-def _turn_text(turns: list[list]) -> str:
+def _turn_text(turns: list[list], max_chars: int = 30000) -> str:
     """Serialize turns to plain text for the summarizer (bounded)."""
     parts: list[str] = []
     total = 0
@@ -51,9 +51,10 @@ def _turn_text(turns: list[list]) -> str:
                 piece = content[:1500]
                 parts.append(piece)
                 total += len(piece)
-                if total >= 30000:
-                    return "\n".join(parts)[:30000]
-    return "\n".join(parts)
+                if max_chars > 0 and total >= max_chars:
+                    return "\n".join(parts)[:max_chars]
+    text = "\n".join(parts)
+    return text[:max_chars] if max_chars > 0 else text
 
 
 def compact_messages(messages: list, max_turns: int = 20, keep_recent: int = 5,
@@ -120,6 +121,8 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
     keep_recent_turns: int = 5
     tool_result_limit: int = 1000
     tool_result_keep: int = 500
+    summary_refresh_turns: int = 10  # aged turns before rebuilding the summary
+    summary_max_chars: int = 30000  # summarizer input cap (0 = no total cap)
     compaction_strategy: str = "lite"  # lite|window|clear|summarize|native|off
     summarizer: object | None = None  # async callable(text)->str for "summarize"
     _summarized_turns: int = 0  # summarize cache: turns already folded into _summary_text
@@ -186,9 +189,9 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
             return list(messages)
         aged_total = covered_before + split_rel
         refreshed = False
-        if not self._summary_text or aged_total - self._summarized_turns >= 10:
+        if not self._summary_text or aged_total - self._summarized_turns >= self.summary_refresh_turns:
             text = ((self._summary_text + "\n") if existing and self._summary_text else "") \
-                + _turn_text(turns[:split_rel])
+                + _turn_text(turns[:split_rel], self.summary_max_chars)
             summary = await self.summarizer(text)  # type: ignore[operator]
             if summary:
                 self._summary_text = str(summary)

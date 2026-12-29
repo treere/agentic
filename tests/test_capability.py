@@ -317,3 +317,29 @@ def test_summarize_survives_fed_back_processed_history():
                  if isinstance(getattr(p, "content", None), str)]
     assert any("SUMMARY-2" in c for c in contents3)
     assert len(out3) >= 4
+
+
+def test_summarize_refresh_threshold_and_input_cap_configurable():
+    import asyncio
+
+    from dev_swarm.capability import DevSwarmCapability
+
+    calls: list[str] = []
+
+    async def fake_summarize(text: str) -> str:
+        calls.append(text)
+        return f"SUMMARY-{len(calls)}"
+
+    cap = DevSwarmCapability(compaction_strategy="summarize", summarizer=fake_summarize,
+                             keep_recent_turns=2, summary_refresh_turns=3,
+                             summary_max_chars=100)
+    hist = _fake_history(12)
+    out1 = asyncio.run(cap.process_history(None, hist))
+    assert len(calls) == 1 and len(calls[0]) <= 100  # input cap respected
+    # fed back + 3 aged turns: refresh threshold (3) reached -> rebuild
+    hist2 = list(out1) + _fake_history(3)
+    out2 = asyncio.run(cap.process_history(None, hist2))
+    assert len(calls) == 2
+    contents = [p.content for m in out2 for p in getattr(m, "parts", [])
+                if isinstance(getattr(p, "content", None), str)]
+    assert any("SUMMARY-2" in c for c in contents) and len(out2) >= 3

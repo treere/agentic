@@ -713,6 +713,9 @@ def run_pipeline(
                                    history_tool_result_limit=pipeline.project.history_tool_result_limit,
                                    history_tool_result_keep=pipeline.project.history_tool_result_keep,
                                    history_compaction_strategy=pipeline.project.history_compaction_strategy,
+                                   history_summary_refresh_turns=pipeline.project.history_summary_refresh_turns,
+                                   history_summary_max_chars=pipeline.project.history_summary_max_chars,
+                                   history_summary_model=pipeline.project.history_summary_model or "",
                                    reasoning_effort=pipeline.project.reasoning_effort or "")
                 go(_step_phase(step, pipeline))
                 from datetime import datetime, timezone

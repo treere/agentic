@@ -50,6 +50,9 @@ class AgentContext:
     history_tool_result_keep: int = 500
     history_compaction_strategy: str = "lite"  # project within-call strategy
     reasoning_effort: str = ""  # project reasoning effort ("" = unset)
+    history_summary_refresh_turns: int = 10
+    history_summary_max_chars: int = 30000
+    history_summary_model: str = ""
     fallback_used: bool = False  # set when a configured model degraded to None (heuristic path)
 
 
@@ -304,6 +307,8 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
         _strategy = (getattr(agent_def, "history_compaction_strategy", None)
                      or getattr(ctx, "history_compaction_strategy", "lite") or "lite")
         _summarizer = None
+        _summ_model = (getattr(agent_def, "history_summary_model", None)
+                       or getattr(ctx, "history_summary_model", "") or model)
         if _strategy == "summarize" and model:
             async def _summarize(text: str) -> str:
                 from ..llm import build_agent as _build_agent
@@ -312,7 +317,7 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                     str,
                     "You summarize earlier conversation turns for an agent. Preserve "
                     "file paths, decisions, names and error messages verbatim; be concise.",
-                    model, session_id=getattr(ctx, "run_id", None),
+                    _summ_model, session_id=getattr(ctx, "run_id", None),
                     fallback_model=getattr(agent_def, "fallback_model", None))
                 _res = await _agent.run(text)
                 return str(_res.output)
@@ -324,7 +329,15 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
             allowed_native_tools=_allowed,
             max_history_turns=int(_hist_turns) if _hist_turns is not None
             else int(getattr(ctx, "history_max_turns", 20)),
-            keep_recent_turns=int(getattr(ctx, "history_keep_recent", 5)),
+            keep_recent_turns=int(
+                getattr(agent_def, "history_keep_recent", None)
+                if getattr(agent_def, "history_keep_recent", None) is not None
+                else getattr(ctx, "history_keep_recent", 5)),
+            summary_refresh_turns=int(
+                getattr(agent_def, "history_summary_refresh_turns", None)
+                if getattr(agent_def, "history_summary_refresh_turns", None) is not None
+                else getattr(ctx, "history_summary_refresh_turns", 10)),
+            summary_max_chars=int(getattr(ctx, "history_summary_max_chars", 30000)),
             tool_result_limit=int(getattr(ctx, "history_tool_result_limit", 1000)),
             tool_result_keep=int(getattr(ctx, "history_tool_result_keep", 500)),
             compaction_strategy=_strategy, summarizer=_summarizer,

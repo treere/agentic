@@ -366,3 +366,29 @@ def test_reasoning_effort_agent_overrides_project(tmp_path, monkeypatch):
     assert seen["reasoning_effort"] == "high"
     seen = _capture_run(tmp_path, monkeypatch, _coder_def("coder"))
     assert seen["reasoning_effort"] is None  # unset everywhere: no setting sent
+
+
+def test_summarize_model_and_keep_recent_resolve_per_agent(tmp_path, monkeypatch):
+    import asyncio
+
+    import dev_swarm.llm as llm_mod
+
+    seen_model: dict = {}
+
+    class _FakeAgent:
+        def __init__(self, *a, **k):
+            seen_model["model"] = a[2] if len(a) > 2 else k.get("model")
+
+        async def run(self, text):
+            return SimpleNamespace(output="S")
+
+    monkeypatch.setattr(llm_mod, "build_agent", lambda *a, **k: _FakeAgent(*a, **k))
+    seen_run = _capture_run(
+        tmp_path, monkeypatch,
+        _coder_def("coder", history_keep_recent=9, history_summary_model="custom:cheap",
+                   history_compaction_strategy="summarize"))
+    cap = seen_run["capability"]
+    assert cap.keep_recent_turns == 9
+    assert cap.summarizer is not None
+    assert asyncio.run(cap.summarizer("hello")) == "S"
+    assert seen_model["model"] == "custom:cheap"  # override wins over the run model
