@@ -151,26 +151,64 @@ class DevSwarmCapability(AbstractCapability[Workspace]):
 
         The summary is rebuilt only once at least 10 more turns have aged
         past the recent window; in between, previously summarized turns
-        stay folded and newer middle turns pass through verbatim.
+        stay folded and newer middle turns pass through verbatim. The
+        hook is idempotent when the framework feeds processed messages
+        back in: an existing summary marker at the head is detected,
+        adopted as the cached summary, and stripped before re-grouping,
+        so verbatim turns are never dropped by index arithmetic.
         """
-        turns = _turns(messages)
-        split = max(0, len(turns) - max(0, self.keep_recent_turns))
-        if split <= 0:
+        prefix = "[summary of earlier conversation]\n"
+        msgs = list(messages)
+        existing = None
+        if msgs:
+            first_parts = list(getattr(msgs[0], "parts", None) or [])
+            for i, part in enumerate(first_parts):
+                content = getattr(part, "content", None)
+                if isinstance(content, str) and content.startswith(prefix):
+                    existing = content[len(prefix):]
+                    rest = first_parts[:i] + first_parts[i + 1:]
+                    if rest:
+                        try:
+                            head = copy.copy(msgs[0])
+                            head.parts = rest
+                            msgs[0] = head
+                        except Exception:
+                            msgs = msgs[1:]
+                    else:
+                        msgs = msgs[1:]
+                    break
+        if existing:
+            self._summary_text = existing
+        covered_before = self._summarized_turns if existing else 0
+        turns = _turns(msgs)
+        split_rel = max(0, len(turns) - max(0, self.keep_recent_turns))
+        if split_rel <= 0 and not existing:
             return list(messages)
-        if not self._summary_text or split - self._summarized_turns >= 10:
-            summary = await self.summarizer(_turn_text(turns[:split]))  # type: ignore[operator]
+        aged_total = covered_before + split_rel
+        refreshed = False
+        if not self._summary_text or aged_total - self._summarized_turns >= 10:
+            text = ((self._summary_text + "\n") if existing and self._summary_text else "") \
+                + _turn_text(turns[:split_rel])
+            summary = await self.summarizer(text)  # type: ignore[operator]
             if summary:
                 self._summary_text = str(summary)
-                self._summarized_turns = split
+                self._summarized_turns = aged_total
+                refreshed = True
         if not self._summary_text:
             return compact_messages(messages, self.max_history_turns,
                                     self.keep_recent_turns, self.tool_result_limit,
-                                    self.tool_result_keep, "lite")
+                                    self.keep_chars, "lite")
         from pydantic_ai.messages import ModelRequest, UserPromptPart
 
         out: list = [ModelRequest(parts=[UserPromptPart(
             content=f"[summary of earlier conversation]\n{self._summary_text}")])]
-        for turn in turns[self._summarized_turns:]:
+        if refreshed:
+            start_at = split_rel
+        elif existing:
+            start_at = 0  # current verbatim turns are all not-yet-folded
+        else:
+            start_at = self._summarized_turns  # same uncompacted list re-presented
+        for turn in turns[start_at:]:
             out.extend(turn)
         return out
 

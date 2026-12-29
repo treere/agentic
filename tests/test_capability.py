@@ -283,3 +283,37 @@ def test_summarize_strategy_caches_and_refreshes_every_10_turns():
     hist += _fake_history(6)
     out4 = asyncio.run(cap.process_history(None, hist))
     assert len(calls) == 2 and "SUMMARY-2" in out4[0].parts[0].content
+
+
+def test_summarize_survives_fed_back_processed_history():
+    import asyncio
+
+    from dev_swarm.capability import DevSwarmCapability
+
+    calls: list[str] = []
+
+    async def fake_summarize(text: str) -> str:
+        calls.append(text)
+        return f"SUMMARY-{len(calls)}"
+
+    cap = DevSwarmCapability(compaction_strategy="summarize", summarizer=fake_summarize,
+                             keep_recent_turns=2)
+    hist = _fake_history(12)
+    out1 = asyncio.run(cap.process_history(None, hist))
+    assert len(calls) == 1
+    # framework feeds the processed output back, plus one new turn
+    hist2 = list(out1) + _fake_history(1)
+    out2 = asyncio.run(cap.process_history(None, hist2))
+    assert len(calls) == 1  # no re-summarize yet
+    contents = [p.content for m in out2 for p in getattr(m, "parts", [])
+                if isinstance(getattr(p, "content", None), str)]
+    assert any("SUMMARY-1" in c for c in contents)
+    assert len(out2) >= 5  # recent verbatim turns preserved (not dropped)
+    # 11 more aged turns fed back: refresh happens, recent turns survive
+    hist3 = list(out2) + _fake_history(11)
+    out3 = asyncio.run(cap.process_history(None, hist3))
+    assert len(calls) == 2
+    contents3 = [p.content for m in out3 for p in getattr(m, "parts", [])
+                 if isinstance(getattr(p, "content", None), str)]
+    assert any("SUMMARY-2" in c for c in contents3)
+    assert len(out3) >= 4
