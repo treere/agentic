@@ -377,3 +377,23 @@ def test_pause_survives_restart(tmp_path: Path):
     finally:
         if ex2 is not None:
             ex2.shutdown()
+
+
+def test_fallback_used_fails_step_and_marks_event(tmp_path: Path):
+    import json
+
+    repo = _repo(tmp_path, name="fallback")
+    store = RunStore(tmp_path / "fallback.db")
+    observability.attach_event_store(store)
+
+    def plan(ctx):
+        ctx.fallback_used = True  # simulate a degraded configured-model call
+        return Plan(summary="p")
+
+    roles = Roles(plan=plan, code=lambda ctx, plan, fb: CodeChange(summary="c", changed_files=[]))
+    result = run_pipeline("t", str(repo), RunConfig(),
+                          load_pipeline(repo / ".devswarm" / "pipeline.toml"),
+                          run_id="run-fb", roles=roles, store=store)
+    assert result.outcome == "FAILED"  # not a silent heuristic success
+    steps = [json.loads(e["payload"]) for e in store.get_events("run-fb") if e["kind"] == "step"]
+    assert any(p.get("fallback") is True and p["ok"] is False for p in steps)

@@ -204,6 +204,7 @@ base_branch = "main"         # default starting branch (blank = current HEAD)
 auto_merge_below = "off"       # auto-merge when reviewer risk is below this: off|low|medium|high (never implicit main/master)
 coder_check = ["npx", "tsc", "--noEmit"]  # optional argv the coder may run via its run_check tool
 coder_write_tools = true       # optional: coder writes files incrementally via a native write_file tool
+reasoning_effort = "high"      # optional: forwarded as a model setting (per-agent override available)
 ```
 
 `commit_to_base = true` is for single-branch/personal repos: the integrator
@@ -393,7 +394,11 @@ text + JSON parse — probed once per model and remembered for the process (per-
 `native_tools = "auto"|"on"|"off"` forces or skips it). Gateways known to reject forced
 tool choice (e.g. muse-ember) declare a model profile and skip the structured probe.
 Native read/write/check tools work through the ladder; external MCP servers are still
-skipped on custom endpoints (with a warning), since they need native tool calls.
+skipped on custom endpoints (with a warning), since they need native tool calls. If a configured model call fails with a
+provider/transient error (429/5xx/timeout/auth), the step fails with the original
+error after retries instead of silently falling back to heuristics; heuristics are
+used only when no model is configured, or when the gateway rejects the call as
+incompatible (marked `fallback: true` on the step event and failed).
 
 ## Project directory: `.devswarm/`
 

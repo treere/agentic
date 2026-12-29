@@ -168,7 +168,7 @@ def cancellation_bridge(cancel_event: threading.Event | None) -> Iterator[object
 def run_custom_text(output_type: type, system: str, prompt: str, model: str,
                     session_id: str | None = None, usage_sink: list | None = None,
                     message_history: list | None = None, history_sink: list | None = None,
-                    cancellation_token=None, usage_limits=None, fallback_model=None):
+                    cancellation_token=None, usage_limits=None, fallback_model=None, reasoning_effort=None):
     """Run a custom-endpoint model with PromptedOutput (JSON text validated by
     the framework, with its own retries). Returns the validated object, or
     None when unparsable. Agents that still return raw text (legacy fakes)
@@ -183,7 +183,7 @@ def run_custom_text(output_type: type, system: str, prompt: str, model: str,
         caps = None
     agent = build_agent(PromptedOutput(output_type), system, model,
                         session_id=session_id, fallback_model=fallback_model,
-                        capabilities=caps)
+                        capabilities=caps, reasoning_effort=reasoning_effort)
     result = agent.run_sync(prompt, message_history=message_history or None,
                             cancellation_token=cancellation_token,
                             usage_limits=usage_limits)
@@ -225,7 +225,8 @@ def _resilience_capabilities(fallback_model: str | None) -> list:
 
 def build_agent(output_type: type, system: str, model: str, toolsets: list | None = None,
                 session_id: str | None = None, deps_type: type | None = None,
-                fallback_model: str | None = None, event_handler=None, capabilities=None):
+                fallback_model: str | None = None, event_handler=None, capabilities=None,
+                reasoning_effort: str | None = None):
     """Build a pydantic-ai agent for *model* (custom endpoint or stock string).
 
     *capabilities* (e.g. DevSwarmCapability.caps(...)) replaces the legacy
@@ -249,7 +250,9 @@ def build_agent(output_type: type, system: str, model: str, toolsets: list | Non
         # the run (and its workspace lock) and ignores operator cancel.
         extra = {"deps_type": deps_type} if deps_type is not None else {}
         return Agent(model, output_type=output_type, system_prompt=system,  # type: ignore[arg-type]
-                     toolsets=toolsets or [], model_settings={"timeout": _llm_timeout()},
+                     toolsets=toolsets or [],
+                     model_settings={"timeout": _llm_timeout(),
+                                     **({"reasoning_effort": reasoning_effort} if reasoning_effort else {})},
                      capabilities=caps, **extra)
     base_url = _base_url()
     if not base_url:
@@ -273,6 +276,8 @@ def build_agent(output_type: type, system: str, model: str, toolsets: list | Non
     # accepts "auto"): let the model decide, structured-output tool included.
     # Stock pydantic-ai strings keep default behavior.
     settings = {"tool_choice": "auto"}
+    if reasoning_effort:
+        settings["reasoning_effort"] = reasoning_effort
     # Explicit bounds: the SDK defaults (600s read x retries) can pin a
     # workspace lock for half an hour on a hung endpoint.
     client = AsyncOpenAI(base_url=base_url, api_key=api_key, default_headers=headers,

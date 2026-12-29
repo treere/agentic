@@ -49,6 +49,8 @@ class AgentContext:
     history_tool_result_limit: int = 1000
     history_tool_result_keep: int = 500
     history_compaction_strategy: str = "lite"  # project within-call strategy
+    reasoning_effort: str = ""  # project reasoning effort ("" = unset)
+    fallback_used: bool = False  # set when a configured model degraded to None (heuristic path)
 
 
 def _warn(ctx: AgentContext, message: str) -> None:
@@ -92,7 +94,8 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
             message_history: list | None = None, history_sink: list | None = None,
             cancel_event: threading.Event | None = None,
             native_tools: str = "auto", fallback_model: str | None = None,
-            usage_limits=None, event_handler=None, capability=None) -> T | None:
+            usage_limits=None, event_handler=None, capability=None,
+            reasoning_effort: str | None = None) -> T | None:
     """Try a real pydantic-ai call. Returns None when unavailable (no model/package/key).
 
     Explicit misconfiguration (ModelConfigError) and operator cancellation
@@ -103,6 +106,11 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
     path once per model (see llm.TOOLS_UNSUPPORTED): compatibility failures
     degrade to text within the same call and are remembered; transient
     failures degrade this call only. native_tools="on" never degrades.
+    Non-compat failures (429/5xx/timeouts/auth/unknown model) propagate
+    after the built-in retries instead of returning None: with a model
+    configured, a provider error must fail the step, not silently fall
+    back to heuristics. Compat failures at every stage still degrade
+    to None (the caller marks the heuristic fallback on the step).
     When usage_sink is given, reported (input, output) tokens are appended.
     When history_sink is given, it is replaced in place with the full
     conversation (all_messages()) after a successful call.
@@ -126,7 +134,8 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
                 agent = build_agent(out_type, system, model, session_id=session_id,
                                     toolsets=toolsets, capabilities=caps,
                                     deps_type=type(deps) if deps is not None else None,
-                                    fallback_model=fallback_model, event_handler=event_handler)
+                                    fallback_model=fallback_model, event_handler=event_handler,
+                                    reasoning_effort=reasoning_effort)
                 result = agent.run_sync(prompt, message_history=message_history or None,
                                         deps=deps, cancellation_token=token,
                                         usage_limits=usage_limits)
@@ -176,14 +185,24 @@ def try_llm(output_type: type[T], system: str, prompt: str, model: str | None,
                                        history_sink=history_sink,
                                        cancellation_token=token,
                                        usage_limits=usage_limits,
-                                       fallback_model=fallback_model)
+                                       fallback_model=fallback_model,
+                                        reasoning_effort=reasoning_effort)
             return _structured_call()
     except (ModelConfigError, RunCancelled, UsageLimitExceeded):
         raise
-    except Exception:
+    except Exception as exc:
         if native_tools == "on" and is_custom(model):
             raise  # forced native tools: fail loudly instead of degrading
-        return None
+        status = getattr(exc, "status_code", None)
+        from pydantic_ai import ModelFeatureUnsupportedError
+
+        compat = isinstance(exc, ModelFeatureUnsupportedError) or status in (400, 422)
+        if compat:
+            log.warning("model %s rejected call as incompatible (%s); degrading to fallback",
+                        model, exc)
+            return None
+        log.warning("model call failed (%s): %s", type(exc).__name__, str(exc)[:300])
+        raise
 
 
 def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_system: str) -> T | None:
@@ -195,6 +214,17 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
     from ..config import MCPServerDef
 
     model = resolve_model(ctx)
+
+    def _finish(result):
+        # A configured model that degraded to None means the caller is
+        # about to use heuristics: mark it so the step event/routing can
+        # tell a real model result from a silent fallback.
+        if result is None and model:
+            try:
+                ctx.fallback_used = True
+            except Exception:
+                pass
+        return result
     agent_def = getattr(ctx, "agent_def", None)
     wanted: list[str] = list(getattr(agent_def, "mcp", None) or [])
     if not model:
@@ -303,6 +333,8 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
         capability = None
     fallback_model = getattr(agent_def, "fallback_model", None)
     _tool_calls = getattr(agent_def, "tool_calls_limit", None)
+    _effort = (getattr(agent_def, "reasoning_effort", None)
+               or getattr(ctx, "reasoning_effort", "") or None)
     try:
         from pydantic_ai import UsageLimits
 
@@ -315,26 +347,26 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
         usage_limits = None
     native_mode = getattr(agent_def, "native_tools", "auto") or "auto"
     if not wanted:
-        return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
+        return _finish(try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
                           usage_sink=getattr(ctx, 'token_usage', None),
                           toolsets=None if capability else read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
                           cancel_event=cancel_event, native_tools=native_mode,
                           fallback_model=fallback_model, usage_limits=usage_limits,
                           event_handler=None if capability else event_handler,
-                          capability=capability)
+                          capability=capability, reasoning_effort=_effort))
     from ..llm import is_custom
 
     if is_custom(model):
         _warn(ctx, "mcp tools need native tool calls, unsupported on custom endpoints; continuing without them")
-        return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
+        return _finish(try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
                           usage_sink=getattr(ctx, 'token_usage', None),
                           toolsets=None if capability else read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
                           cancel_event=cancel_event, native_tools=native_mode,
                           fallback_model=fallback_model, usage_limits=usage_limits,
                           event_handler=None if capability else event_handler,
-                          capability=capability)
+                          capability=capability, reasoning_effort=_effort))
     available: dict[str, MCPServerDef] = getattr(ctx, "mcp_servers", None) or {}
     missing = [n for n in wanted if n not in available]
     if missing:
@@ -342,7 +374,7 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
     try:
         from ..mcp import MCPUnavailable, run_with_mcp_servers
 
-        return run_with_mcp_servers(output_type, system, prompt, model,
+        return _finish(run_with_mcp_servers(output_type, system, prompt, model,
                                     {n: available[n] for n in wanted}, factory=MCP_FACTORY,
                                     session_id=getattr(ctx, 'run_id', None),
                                     usage_sink=getattr(ctx, 'token_usage', None),
@@ -352,14 +384,14 @@ def run_agent_llm(ctx: AgentContext, output_type: type[T], prompt: str, default_
                                     cancel_event=cancel_event, fallback_model=fallback_model,
                                     usage_limits=usage_limits,
                                     event_handler=None if capability else event_handler,
-                                    capability=capability)
+                                    capability=capability, reasoning_effort=_effort))
     except MCPUnavailable as exc:
         _warn(ctx, f"mcp unavailable, continuing without tools: {exc}")
-        return try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
+        return _finish(try_llm(output_type, system, prompt, model, session_id=getattr(ctx, 'run_id', None),
                           usage_sink=getattr(ctx, 'token_usage', None),
                           toolsets=None if capability else read_toolsets or None, deps=deps,
                           message_history=history, history_sink=history,
                           cancel_event=cancel_event, native_tools=native_mode,
                           fallback_model=fallback_model, usage_limits=usage_limits,
                           event_handler=None if capability else event_handler,
-                          capability=capability)
+                          capability=capability, reasoning_effort=_effort))

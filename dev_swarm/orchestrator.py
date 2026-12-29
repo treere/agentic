@@ -396,6 +396,7 @@ def _emit_step_event(run_id: str, step: StepDef, outcome: StepOutcome,
         model=(resolve_model(ctx) or "heuristic") if agent_name else None,
         tokens_in=tokens[0] if tokens is not None else None,
         tokens_out=tokens[1] if tokens is not None else None,
+        fallback=True if getattr(ctx, "fallback_used", False) else None,
     )
     event(run_id, "step", **payload.model_dump(exclude_none=True))
 
@@ -711,7 +712,8 @@ def run_pipeline(
                                    history_keep_recent=pipeline.project.history_keep_recent,
                                    history_tool_result_limit=pipeline.project.history_tool_result_limit,
                                    history_tool_result_keep=pipeline.project.history_tool_result_keep,
-                                   history_compaction_strategy=pipeline.project.history_compaction_strategy)
+                                   history_compaction_strategy=pipeline.project.history_compaction_strategy,
+                                   reasoning_effort=pipeline.project.reasoning_effort or "")
                 go(_step_phase(step, pipeline))
                 from datetime import datetime, timezone
                 from .agents.base import resolve_model as _resolve_model_e
@@ -759,6 +761,10 @@ def run_pipeline(
                     _to = sum(b for _a, b in _usage[_usage0:])
                     _step_tokens = (_ti, _to)
                     run_ctx.tokens_total += _ti + _to
+                if getattr(ctx, "fallback_used", False) and outcome.ok:
+                    outcome.ok = False
+                    outcome.feedback = ("model call failed; heuristic fallback not trusted"
+                                        if not outcome.feedback else outcome.feedback)
                 if outcome.ok:
                     run_ctx.failure_fingerprints.pop(step.name, None)
                     run_ctx.failure_counts.pop(step.name, None)

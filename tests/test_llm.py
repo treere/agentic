@@ -344,3 +344,25 @@ def test_per_agent_tool_calls_limit_overrides_run_config(tmp_path, monkeypatch):
     assert seen["usage_limits"].tool_calls_limit == 7
     seen = _capture_run(tmp_path, monkeypatch, _coder_def("coder"))
     assert seen["usage_limits"].tool_calls_limit == 100  # run config default via RunConfig
+
+
+def test_run_agent_llm_marks_fallback_when_model_degrades(tmp_path, monkeypatch):
+    import dev_swarm.agents.base as base_mod
+
+    from dev_swarm.workspace import Workspace
+
+    monkeypatch.setattr(base_mod, "try_llm", lambda *a, **k: None)
+    ctx = base_mod.AgentContext(
+        ws=Workspace(str(tmp_path)),
+        config=base_mod.RunConfig(model="custom:muse-ember-9"),
+        run_id="r1", task="t", agent_def=_coder_def("coder"),  # type: ignore[arg-type]
+    )
+    assert base_mod.run_agent_llm(ctx, SimpleNamespace, "hi", "sys") is None
+    assert ctx.fallback_used is True
+
+
+def test_reasoning_effort_agent_overrides_project(tmp_path, monkeypatch):
+    seen = _capture_run(tmp_path, monkeypatch, _coder_def("coder", reasoning_effort="high"))
+    assert seen["reasoning_effort"] == "high"
+    seen = _capture_run(tmp_path, monkeypatch, _coder_def("coder"))
+    assert seen["reasoning_effort"] is None  # unset everywhere: no setting sent

@@ -184,3 +184,24 @@ def test_run_custom_text_uses_prompted_output(monkeypatch):
     out = llm_mod.run_custom_text(_R, "sys", "hi", "custom:muse-ember-9")
     assert isinstance(seen["output_type"], PromptedOutput)
     assert out == _R(answer="OK")
+
+
+def test_transient_provider_error_propagates(monkeypatch):
+    from pydantic_ai import ModelHTTPError
+
+    def boom(*a, **k):
+        raise ModelHTTPError(429, "openai:gpt-4o", "quota exceeded")
+
+    monkeypatch.setattr(llm_mod, "build_agent", boom)
+    with pytest.raises(ModelHTTPError):
+        try_llm(_R, "sys", "hi", "openai:gpt-4o")
+
+
+def test_compat_error_degrades_to_none(monkeypatch):
+    from pydantic_ai import ModelHTTPError
+
+    def boom(*a, **k):
+        raise ModelHTTPError(400, "openai:gpt-4o", "bad tool def")
+
+    monkeypatch.setattr(llm_mod, "build_agent", boom)
+    assert try_llm(_R, "sys", "hi", "openai:gpt-4o") is None

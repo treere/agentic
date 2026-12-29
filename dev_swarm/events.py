@@ -19,6 +19,7 @@ class StepEvent(BaseModel):
     model: str | None = None
     tokens_in: int | None = None
     tokens_out: int | None = None
+    fallback: bool | None = None  # heuristic fallback used despite a configured model
 
 
 class StepStartedEvent(BaseModel):

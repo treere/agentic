@@ -82,6 +82,7 @@ class AgentDef(BaseModel):
     tool_calls_limit: int | None = Field(default=None, ge=0)  # per-agent tool-call cap; None = inherit run config
     history_max_turns: int | None = Field(default=None, ge=0)  # per-agent compaction bound; 0 disables
     history_compaction_strategy: Literal["lite", "window", "clear", "summarize", "native", "off"] | None = None  # per-agent strategy override
+    reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None  # forwarded as model setting (custom path)
     fallback_model: str | None = None  # ModelFallback target on API/empty-response errors
     mcp: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
@@ -259,6 +260,7 @@ class ProjectConfig(BaseModel):
     history_tool_result_limit: int = Field(default=1000, ge=0)  # older tool results above this many chars are truncated; 0 disables clearing
     history_tool_result_keep: int = Field(default=500, ge=0)  # chars kept from a truncated tool result
     history_compaction_strategy: Literal["lite", "window", "clear", "summarize", "native", "off"] = "lite"  # within-call strategy
+    reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None  # project default model setting
     base_branch: str = ""
 
     @field_validator("base_branch")
